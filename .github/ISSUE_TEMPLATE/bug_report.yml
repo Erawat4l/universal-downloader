@@ -1,0 +1,110 @@
+name: Bug report
+description: Something crashed, hung, or did not do what it promised.
+title: "bug: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! The two things that let us fix a bug fastest are
+        **exactly how to reproduce it** and the **processing details** (tap *Details* on the
+        processing card in the app, or copy the terminal output).
+
+        Please do not paste secrets (Telegram sessions, cookies, tokens, account links).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: The actual behaviour, including any error message.
+      placeholder: |
+        I pasted a link, tapped Analyze, and it stayed on "Resolving stream" for 2 minutes, then showed an error.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      placeholder: The Review screen should open with the quality options.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ARC
+        2. Paste the link (or type the title)
+        3. Tap Analyze
+        4. ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ARC build or commit
+      description: The APK name (for example `ARC 31.apk`) or the git commit you ran.
+      placeholder: ARC 31.apk
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - ARC app (Android)
+        - dl in Termux
+        - dl on Linux
+        - dl on macOS
+        - dl on Windows / WSL
+        - Arc.exe (Windows)
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: Samsung Galaxy, Android 14
+    validations:
+      required: false
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Kind of source
+      options:
+        - YouTube / yt-dlp site
+        - Movie or series by title
+        - Direct file or media-host link
+        - Telegram
+        - Torrent magnet
+        - Educational PDF
+        - India's Got Latent
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Processing details or terminal output
+      description: Paste the steps from the Details panel, or the terminal output. Remove anything private.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I removed cookies, sessions, tokens and anything else I would not post publicly.
+          required: true

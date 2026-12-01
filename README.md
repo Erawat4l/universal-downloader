@@ -16,7 +16,7 @@ and **`dl`**, a command-line tool for Termux, Linux, macOS and Windows. No compa
 [![aria2c](https://img.shields.io/badge/aria2c-16%C3%97%20parallel-fbbf24)](#why-it-is-fast)
 [![4K UHD](https://img.shields.io/badge/up%20to-2160p-0d0d0d)](#quality-ladder)
 [![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Termux%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-22d3ee)](#install)
-[![License: MIT](https://img.shields.io/badge/license-MIT-34d399)](#privacy-security--license)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34d399)](LICENSE)
 
 <img src="docs/assets/demo.gif" alt="ARC in action: type a title, analyze, pick quality and audio" width="300">
 
@@ -115,12 +115,12 @@ The terminal side (`dl` with no arguments):
 | **App UI** | Jetpack Compose + Material 3, monochrome dark theme. Four tabs: **Home**, **Activity**, **Library**, **Settings**. Live "thinking" card with elapsed time and step progress. Real errors are shown, never fake results |
 | **Sources** | NetMirror titles, `yt-dlp` sites (YouTube and 1000+ more), media-host links (MediaFire, Terabox and similar), Telegram, BitTorrent magnets, educational PDFs, the India's Got Latent catalogue |
 | **Quality** | 4K down to 360p for NetMirror, `yt-dlp` formats down to 144p, audio-only MP3 or M4A |
-| **TV series & audio** | Season and episode selectors, download one episode, a season or the whole series (`Series/Season 01/…`). Language tags (Hindi, Tamil, Telugu, Bengali, Indonesian) choose the matching audio track |
-| **Playback** | **ARC Player** (Media3 ExoPlayer) with quality, speed and audio-track switching, or stream in VLC / any player through the local proxy |
+| **TV series & playlists** | Season and episode selectors (download one episode, a season or the whole series into `Series/Season 01/…`), plus full YouTube playlist batch downloads (`Playlist/01. …`) with per-item progress. Language tags choose the matching audio track |
+| **Playback** | **ARC Player** (Media3 ExoPlayer) with quality, playback speed, audio track, **subtitle**, and **Episodes** switching (for series & playlists), plus `30s` ahead / `30s` back-buffer preloading and uploaded/manual subtitle tracks (`.srt`/`.vtt`), or stream in VLC / external players via the local proxy |
 | **Four actions** | **Download** · **Copy direct link** (for ADM / 1DM) · **Stream** · **Stream and download** |
-| **Downloads** | Resumable, automatic retries, foreground service, notifications, battery-optimisation prompt so downloads never pause |
+| **Downloads** | Resumable, automatic retries, foreground service, Muxing status tracking, notifications, battery-optimisation prompt so downloads never pause |
 | **Telegram** | Pyrogram MTProto for public and private channel posts, with your own string session |
-| **Desktop** | `Arc.exe` for Windows (PySide6 front end around the same engine) |
+| **Desktop** | `ARC.exe` for Windows (PySide6 monochrome dark UI matching the APK across Home, Activity, Library, Settings & built-in player, backed by the same engine) |
 | **Privacy** | No telemetry, no accounts, proxy bound to `127.0.0.1` only |
 
 ---
@@ -136,10 +136,10 @@ The terminal side (`dl` with no arguments):
 
 ### Android (direct APK)
 
-1. Download the newest `ARC {n}.apk` from the repository's **Releases** page.
+1. Download the latest `ARC.apk` from the repository's **Releases** page.
 2. Open it. Android asks once to **allow installs from this source**; allow it.
 3. On first launch grant **notifications** and **media access**, and the **all files** switch if you want downloads in the public `Downloads` folder.
-4. Install **VLC** (`org.videolan.vlc`) for instant streaming. ARC tries VLC first and falls back to any video player.
+4. **ARC Player** is built in; optionally install **VLC** (`org.videolan.vlc`) if you prefer streaming in an external player.
 
 ### Termux
 
@@ -187,8 +187,8 @@ The wrapper makes `dl` always run inside the virtualenv. Debian and Ubuntu refus
 wsl --install -d Ubuntu
 ```
 
-**Arc.exe** (desktop app): from a checkout, run `desktop-app\build.bat`. It creates a venv, installs the
-dependencies, runs a headless UI self-test and freezes `dist\Arc.exe`.
+**ARC.exe** (desktop app): download `ARC.exe` from **Releases**, or from a checkout run `desktop-app\build.bat`. It creates a venv, installs the
+dependencies, runs a headless UI self-test and freezes `dist\ARC.exe`.
 
 **Native PowerShell** for the CLI:
 
@@ -247,8 +247,7 @@ dl "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -q 1080p
 | **Library** | Everything you have downloaded, ready to play or share |
 | **Settings** | Save location, default quality, streaming player, notifications, battery optimisation, Google account (optional, for YouTube sign-in), **About ARC Features** |
 
-**ARC Player** controls: quality, playback speed and audio track from the settings sheet, lock controls, and seek
-bar. Switching audio or quality keeps your position.
+**ARC Player** controls: quality, playback speed, audio track, **subtitles** (uploaded tracks + local `.srt`/`.vtt`), and an **Episodes** section (when streaming a TV series or YouTube playlist) inside the settings sheet, alongside lock controls, `30s` ahead/back-buffer preloading, gesture seek/brightness/volume, and seek bar. Switching audio or quality keeps your position.
 
 ---
 
@@ -367,8 +366,9 @@ An old library under a new `python` package: `pkg update && pkg upgrade && pkg i
 - [x] Native Android app with the embedded engine
 - [x] 16-connection downloads, local `Range` proxy, ARC Player
 - [x] Multi-audio selection and TV series support
-- [x] Windows desktop app
-- [ ] **Subtitles** for movies and YouTube: pick a track, show it in ARC Player, save `.srt` next to the video
+- [x] Windows desktop app (`ARC.exe`) with dark UI parity and built-in media player
+- [x] **Subtitles** for movies and YouTube: pick an uploaded/manual track or device `.srt`/`.vtt` file, show it in ARC Player, and save `.srt` next to downloaded videos
+- [x] **Playlists & in-player Episodes**: batch-download YouTube playlists and switch series episodes or playlist videos inside Playback Settings
 - [ ] Review screen: quality chips, file-size estimate on the Download button
 - [ ] Home polish: quick-start hints, live status pill, Activity badge for running jobs
 
@@ -383,9 +383,9 @@ universal-downloader/
 ├── TERMUX.md                 # on-device APK build
 ├── build.bat                 # Windows launcher for the APK build
 ├── tests/                    # engine and desktop-core tests
-├── desktop-app/              # PySide6 desktop UI and PyInstaller Arc.exe build
+├── desktop-app/              # PySide6 desktop UI and PyInstaller ARC.exe build
 └── android-app/
-    ├── tools/build_android.py        # finds JDK/SDK/Gradle, builds, numbers ARC {n}.apk
+    ├── tools/build_android.py        # finds JDK/SDK/Gradle, builds ARC.apk & numbered APKs
     ├── python-vendor/pyaes/          # vendored pure-Python AES
     └── app/src/main/
         ├── AndroidManifest.xml
@@ -407,12 +407,14 @@ The app's copy of `dl.py` is overwritten from the root file on every build, so *
 ## Development
 
 ```bash
-python -m pytest tests/                       # engine and desktop-core tests
+python tests/test_desktop_core.py             # engine and desktop-core tests
 cd android-app && python3 tools/build_android.py
-cd desktop-app && build.bat                   # Windows, builds dist\Arc.exe
+cd desktop-app && build.bat                   # Windows, builds dist\ARC.exe
 ```
 
-A CI workflow (`.github/workflows/build-windows-exe.yml`) builds `Arc.exe` on Windows and attaches it to a release when you push a `v*` tag.
+A CI workflow (`.github/workflows/build-windows-exe.yml`) builds `ARC.exe` on Windows and attaches it to a release when you push a `v*` tag (or trigger manually).
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of conduct](CODE_OF_CONDUCT.md) first.
 
 ---
 
@@ -423,4 +425,6 @@ A CI workflow (`.github/workflows/build-windows-exe.yml`) builds `Arc.exe` on Wi
 - **Credentials.** No API ID, hash, session or cookie is stored in the repository. A Telegram string session grants access to your account: treat it like a password and revoke it from Telegram's *Active sessions* if it leaks.
 - **Use responsibly.** ARC fetches media you can already open in a browser, without the ads. Download only what you have the right to keep, and respect the terms of the services you use.
 
-Released under the **MIT License**. See `LICENSE`.
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
+Released under the **MIT License**. See [LICENSE](LICENSE).

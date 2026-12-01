@@ -1,0 +1,68 @@
+name: Feature request
+description: Suggest a capability, a source, or a polish item.
+title: "feat: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ARC stays small and private: **one engine (`dl.py`)**, a monochrome UI, no telemetry.
+        New sources and options are welcome. Ideas that need a new third-party service
+        or a new permission are fine too, we just need to agree on how they fit.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the situation, not the implementation.
+      placeholder: |
+        I download Hindi movies and the player has no way to show subtitles.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      placeholder: |
+        A Subtitles row on the Review screen and in the player settings, with a "Load from device" option.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      placeholder: Loading the .srt in VLC by hand.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Home / search
+        - Review (quality, audio, subtitles)
+        - ARC Player
+        - Downloads / Activity / Library
+        - Settings
+        - Telegram
+        - Torrents
+        - dl command line
+        - Desktop app (Arc.exe)
+        - Build / CI
+        - Docs
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Confirmations
+      options:
+        - label: I checked the roadmap in the README.
+          required: true
+        - label: I searched the existing issues and discussions.
+          required: true
