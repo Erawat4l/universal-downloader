@@ -31,12 +31,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -49,11 +50,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private val SplashBlack = Color(0xFF050505)
-private val SplashSurface = Color(0xFF111111)
-private val SplashRaised = Color(0xFF191919)
+private val SplashSkeletonBlock = Color(0xFF141414)
 private val SplashTrack = Color(0xFF2A2A2A)
 private val SplashWhite = Color(0xFFF7F7F7)
 
@@ -79,111 +78,165 @@ fun ArcSplashOverlay(
         }.getOrDefault(false)
     }
 
-    val tileScale = remember { Animatable(if (reduceMotion) 1f else 0.94f) }
-    val tileAlpha = remember { Animatable(1f) }
-    val iconAlpha = remember { Animatable(0f) }
-    val iconShiftX = remember { Animatable(0f) }
-    val trackFraction = remember { Animatable(0f) }
-    val lineFill = remember { Animatable(0f) }
-    val contentFadeOut = remember { Animatable(1f) }
-    val backgroundAlpha = remember { Animatable(1f) }
-    val lastStageAtMs = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Single monotonic timeline clock (ms): started once on composition, never restarted.
+    val timelineMs = remember { Animatable(0f) }
+    val reduceMotionAlpha = remember { Animatable(1f) }
+    var forceComplete by remember { mutableStateOf(false) }
+    var lastFrameReady by remember { mutableStateOf(false) }
+    var maxTrackFill by remember { mutableFloatStateOf(0f) }
+    var firstStageObservedMs by remember { mutableFloatStateOf(-1f) }
 
     SideEffect {
         onFirstFrameDrawn()
     }
 
-    LaunchedEffect(currentProgress) {
-        lastStageAtMs.longValue = System.currentTimeMillis()
-        if (!reduceMotion) {
-            lineFill.animateTo(
-                targetValue = currentProgress,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            )
-        }
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "splashIndeterminate")
-    val indeterminateSweep by infiniteTransition.animateFloat(
+    val infiniteTransition = rememberInfiniteTransition(label = "splashTailShimmer")
+    val tailShimmerPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "indeterminateSweep",
+        label = "tailShimmer",
     )
 
-    LaunchedEffect(reduceMotion) {
-        val startedAt = System.currentTimeMillis()
+    LaunchedEffect(Unit) {
         if (reduceMotion) {
-            while (!currentReady && (System.currentTimeMillis() - startedAt) < 3000L) {
-                delay(40L)
+            var waited = 0L
+            while (!currentReady && waited < 6000L) {
+                delay(32L)
+                waited += 32L
             }
-            backgroundAlpha.animateTo(0f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+            reduceMotionAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+            )
             onFinished()
             return@LaunchedEffect
         }
 
-        // 0-350ms: centered logo tile eases from 0.94 -> 1.0
-        tileScale.animateTo(1f, tween(durationMillis = 350, easing = FastOutSlowInEasing))
+        // Phase 1: fixed 0 -> 2050 ms choreography on one clock.
+        timelineMs.animateTo(
+            targetValue = 2050f,
+            animationSpec = tween(durationMillis = 2050, easing = LinearEasing),
+        )
 
-        // 350-750ms: tile shrinks to 0.6 and fades out while loader icon fades in & slides left ~64dp,
-        // overlapping with 700ms track growth over 250ms.
-        val shrinkJob = launch {
-            tileScale.animateTo(0.6f, tween(durationMillis = 400, easing = FastOutSlowInEasing))
+        // Wait until real startup finishes (cannot exit before 2050 ms; capped at 6000 ms wait).
+        var extraWait = 0L
+        while (!currentReady && extraWait < 6000L) {
+            delay(24L)
+            extraWait += 24L
         }
-        val tileFadeJob = launch {
-            tileAlpha.animateTo(0f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
-        }
-        val iconFadeJob = launch {
-            delay(80L)
-            iconAlpha.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
-        }
-        val iconSlideJob = launch {
-            delay(80L)
-            iconShiftX.animateTo(-64f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
-        }
-        val trackJob = launch {
-            delay(350L) // starts at ~700ms total elapsed
-            trackFraction.animateTo(1f, tween(durationMillis = 250, easing = FastOutSlowInEasing))
-        }
+        forceComplete = true
 
-        shrinkJob.join()
-        tileFadeJob.join()
-        iconFadeJob.join()
-        iconSlideJob.join()
-        trackJob.join()
-
-        // Wait for real startup completion within [900ms, 3000ms] total window.
-        while (true) {
-            val elapsed = System.currentTimeMillis() - startedAt
-            if ((currentReady && elapsed >= 900L) || elapsed >= 3000L) break
-            delay(32L)
-        }
-
-        lineFill.animateTo(1f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
-        contentFadeOut.animateTo(0f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
-        backgroundAlpha.animateTo(0f, tween(durationMillis = 200, easing = FastOutSlowInEasing))
+        // Phase 2: 2050-2250 icon+track fade out (200ms), 2250-2400 backdrop fade out into HomeSkeleton (150ms).
+        timelineMs.animateTo(
+            targetValue = 2400f,
+            animationSpec = tween(durationMillis = 350, easing = LinearEasing),
+        )
         onFinished()
     }
 
-    val slidePx = with(density) { iconShiftX.value.dp.toPx() }
-    val showIndeterminate = trackFraction.value > 0.35f &&
-        !isReady &&
-        currentProgress < 0.99f &&
-        (System.currentTimeMillis() - lastStageAtMs.longValue) > 650L
+    if (reduceMotion) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = reduceMotionAlpha.value }
+                .background(SplashBlack)
+                .pointerInput(Unit) { detectTapGestures { } },
+        )
+        return
+    }
+
+    val t = timelineMs.value
+
+    // Tile timeline:
+    //   0-300ms  : scale 0.94 -> 1.0 (ease-out), alpha = 1.0 (no grey flash)
+    //   300-450ms: hold at scale 1.0, alpha = 1.0
+    //   450-700ms: scale 1.0 -> 0.7, alpha 1.0 -> 0.0 (ease-in-out); completely gone at 700ms
+    val tileVisible = t < 700f
+    val tileScale = when {
+        t < 300f -> {
+            val u = FastOutSlowInEasing.transform((t / 300f).coerceIn(0f, 1f))
+            0.94f + 0.06f * u
+        }
+        t < 450f -> 1f
+        t < 700f -> {
+            val u = FastOutSlowInEasing.transform(((t - 450f) / 250f).coerceIn(0f, 1f))
+            1f - 0.3f * u
+        }
+        else -> 0.7f
+    }
+    val tileAlpha = when {
+        t < 450f -> 1f
+        t < 700f -> {
+            val u = FastOutSlowInEasing.transform(((t - 450f) / 250f).coerceIn(0f, 1f))
+            1f - u
+        }
+        else -> 0f
+    }
+
+    // Loader icon (26dp tall white) timeline:
+    //   700-1000ms: fades in (0 -> 1) at center and slides left to final spot (no overlap with tile)
+    val iconVisible = t >= 700f
+    val iconU = if (t < 700f) 0f else FastOutSlowInEasing.transform(((t - 700f) / 300f).coerceIn(0f, 1f))
+    val iconAlpha = iconU
+
+    // Track (2dp #2A2A2A, width 128dp) timeline:
+    //   900-1150ms: grows right of the icon to 128dp
+    val trackFraction = if (t < 900f) 0f else FastOutSlowInEasing.transform(((t - 900f) / 250f).coerceIn(0f, 1f))
+
+    // White fill (1150-2050ms -> 0% to 90%, jumps to 100% only when ready and >= 2050ms):
+    val timeProgress = if (t < 1150f) 0f else ((t - 1150f) / 900f).coerceIn(0f, 1f) * 0.90f
+    if (firstStageObservedMs < 0f && t >= 1150f) {
+        firstStageObservedMs = currentProgress
+    }
+    // Only count realProgress gains above whatever completed prior to track fill start (1150ms),
+    // so cached/fast loads still sweep smoothly left-to-right across 1150-2050ms.
+    val gatedRealProgress = when {
+        t < 1150f -> 0f
+        currentReady && (forceComplete || t >= 2050f) -> 1f
+        else -> (currentProgress.coerceAtMost(0.90f) - (if (firstStageObservedMs >= 0f) firstStageObservedMs.coerceAtMost(0.90f) else 0f)).coerceIn(0f, 0.90f)
+    }
+    val rawFill = if (forceComplete || (t >= 2050f && currentReady)) {
+        1f
+    } else {
+        maxOf(timeProgress, gatedRealProgress).coerceIn(0f, 0.90f)
+    }
+    if (rawFill > maxTrackFill) {
+        maxTrackFill = rawFill
+    }
+    if (currentReady && t >= 2050f && !lastFrameReady) {
+        lastFrameReady = true
+    }
+
+    // Exit fade-outs:
+    //   2050-2250ms: icon + track fade out over 200ms
+    //   2250-2400ms: #050505 backdrop fades out over 150ms into HomeSkeleton
+    val contentFadeOut = if (t <= 2050f || !forceComplete) {
+        1f
+    } else {
+        1f - FastOutSlowInEasing.transform(((t - 2050f) / 200f).coerceIn(0f, 1f))
+    }
+    val backdropAlpha = if (t <= 2250f || !forceComplete) {
+        1f
+    } else {
+        1f - FastOutSlowInEasing.transform(((t - 2250f) / 150f).coerceIn(0f, 1f))
+    }
+
+    val awaitingCompletion = t >= 2050f && !currentReady && !forceComplete
+    val comboCenterShiftPx = with(density) { 70.dp.toPx() } // 28dp icon starts centered in 168dp box
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .alpha(backgroundAlpha.value)
+            .graphicsLayer { alpha = backdropAlpha }
             .background(SplashBlack)
             .pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
     ) {
-        // White square tile matching the Android system splash icon
-        if (tileAlpha.value > 0.01f) {
+        if (tileVisible) {
             Image(
                 painter = painterResource(R.drawable.arc_logo_tile),
                 contentDescription = "ARC",
@@ -191,71 +244,74 @@ fun ArcSplashOverlay(
                 modifier = Modifier
                     .size(120.dp)
                     .graphicsLayer {
-                        scaleX = tileScale.value
-                        scaleY = tileScale.value
-                        alpha = tileAlpha.value * contentFadeOut.value
+                        scaleX = tileScale
+                        scaleY = tileScale
+                        alpha = tileAlpha
+                        clip = false
                     },
             )
         }
 
-        // Small loader arrow+tray icon + right-growing 2dp loading track
-        if (iconAlpha.value > 0.01f && !reduceMotion) {
+        if (iconVisible && contentFadeOut > 0.005f) {
+            // Container is exact width = 28dp icon + 12dp gap + 128dp track = 168dp, clip = false.
             Box(
                 modifier = Modifier
-                    .graphicsLayer { alpha = iconAlpha.value * contentFadeOut.value },
-                contentAlignment = Alignment.Center,
+                    .width(168.dp)
+                    .height(40.dp)
+                    .graphicsLayer {
+                        alpha = contentFadeOut
+                        clip = false
+                    },
+                contentAlignment = Alignment.CenterStart,
             ) {
                 Image(
                     painter = painterResource(R.drawable.arc_loader_icon),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .height(26.dp)
-                        .graphicsLayer { translationX = slidePx },
+                        .size(width = 28.dp, height = 26.dp)
+                        .graphicsLayer {
+                            translationX = comboCenterShiftPx * (1f - iconU)
+                            alpha = iconAlpha
+                            clip = false
+                        },
                 )
 
-                val trackWidth = (128f * trackFraction.value).dp
-                if (trackFraction.value > 0.01f) {
-                    // Fixed 128dp slot to the right of the shifted loader icon so the track grows left-to-right.
+                if (trackFraction > 0.005f) {
+                    val trackW = (128f * trackFraction).dp
                     Box(
                         modifier = Modifier
-                            .graphicsLayer {
-                                translationX = with(density) { 22.dp.toPx() }
-                            }
-                            .width(128.dp)
-                            .height(2.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .padding(start = 40.dp)
+                            .width(trackW)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(SplashTrack),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(trackWidth)
-                                .height(2.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(SplashTrack),
-                        ) {
+                        if (maxTrackFill > 0.002f) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(lineFill.value.coerceIn(0f, 1f))
+                                    .fillMaxWidth(maxTrackFill.coerceIn(0f, 1f))
                                     .height(2.dp)
                                     .clip(RoundedCornerShape(1.dp))
                                     .background(SplashWhite),
                             )
-                            if (showIndeterminate) {
-                                val bandOffset = indeterminateSweep * 1.4f - 0.2f
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                colorStops = arrayOf(
-                                                    (bandOffset - 0.18f).coerceIn(0f, 1f) to Color.Transparent,
-                                                    bandOffset.coerceIn(0f, 1f) to SplashWhite.copy(alpha = 0.7f),
-                                                    (bandOffset + 0.18f).coerceIn(0f, 1f) to Color.Transparent,
-                                                ),
+                        }
+                        if (awaitingCompletion) {
+                            val tailStart = 0.86f
+                            val sweepCenter = tailStart + tailShimmerPhase * (1f - tailStart)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colorStops = arrayOf(
+                                                (sweepCenter - 0.06f).coerceIn(0f, 1f) to Color.Transparent,
+                                                sweepCenter.coerceIn(0f, 1f) to SplashWhite.copy(alpha = 0.75f),
+                                                (sweepCenter + 0.06f).coerceIn(0f, 1f) to Color.Transparent,
                                             ),
                                         ),
-                                )
-                            }
+                                    ),
+                            )
                         }
                     }
                 }
@@ -271,7 +327,7 @@ fun HomeSkeleton() {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "shimmerX",
@@ -279,12 +335,12 @@ fun HomeSkeleton() {
 
     val shimmerBrush = Brush.linearGradient(
         colors = listOf(
-            SplashRaised,
-            Color(0xFF282828),
-            SplashRaised,
+            SplashSkeletonBlock,
+            SplashTrack,
+            SplashSkeletonBlock,
         ),
-        start = Offset(x = -300f + shimmerProgress * 1200f, y = 0f),
-        end = Offset(x = 120f + shimmerProgress * 1200f, y = 180f),
+        start = Offset(x = -320f + shimmerProgress * 1240f, y = 0f),
+        end = Offset(x = 120f + shimmerProgress * 1240f, y = 200f),
     )
 
     LazyColumn(
@@ -326,8 +382,6 @@ fun HomeSkeleton() {
                     modifier = Modifier
                         .size(width = 64.dp, height = 26.dp)
                         .clip(CircleShape)
-                        .background(SplashSurface)
-                        .clip(CircleShape)
                         .background(shimmerBrush),
                 )
             }
@@ -360,17 +414,8 @@ fun HomeSkeleton() {
                         .fillMaxWidth()
                         .height(56.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(SplashSurface)
-                        .padding(horizontal = 14.dp, vertical = 18.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.55f)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(shimmerBrush),
-                    )
-                }
+                        .background(shimmerBrush),
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -408,47 +453,10 @@ fun HomeSkeleton() {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(74.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(SplashSurface)
-                    .padding(14.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp, 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(shimmerBrush),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.68f)
-                                .height(14.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(shimmerBrush),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.42f)
-                                .height(11.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(shimmerBrush),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(width = 56.dp, height = 14.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(shimmerBrush),
-                    )
-                }
-            }
+                    .background(shimmerBrush),
+            )
         }
     }
 }

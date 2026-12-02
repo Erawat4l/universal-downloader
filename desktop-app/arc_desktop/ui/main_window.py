@@ -222,12 +222,15 @@ class MainWindow(QMainWindow):
                     self._startup_error_text = self.bridge.load_error or "dl.py not found."
         self.splash_overlay.set_progress(0.7)
         self._refresh_library()
-        self.home_page.finish_skeleton()
         self.splash_overlay.set_progress(1.0)
         self.splash_overlay.mark_ready()
 
     def _on_splash_finished(self) -> None:
-        self.home_page.finish_skeleton()
+        if self._defer_engine:
+            # Allow HomeSkeleton's shimmer to run briefly after splash fade-in before 300ms crossfade.
+            QTimer.singleShot(360, self.home_page.finish_skeleton)
+        else:
+            self.home_page.finish_skeleton()
         if self._startup_warning_pending:
             self._startup_warning_pending = False
             msg = getattr(self, "_startup_error_text", "") or "dl.py not found."

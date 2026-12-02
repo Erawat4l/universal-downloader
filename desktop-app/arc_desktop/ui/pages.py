@@ -235,7 +235,7 @@ class HomePage(QWidget):
         self._skeleton.setGraphicsEffect(effect)
         effect.setOpacity(1.0)
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(200)
+        anim.setDuration(300)
         anim.setStartValue(1.0)
         anim.setEndValue(0.0)
         anim.setEasingCurve(QEasingCurve.OutCubic)

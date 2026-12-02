@@ -336,9 +336,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         except Exception:
             pass
         return 2
+    window.splash_overlay.first_painted.connect(_close_pyinstaller_splash)
     window.show()
-    application.processEvents()
-    _close_pyinstaller_splash()
     window.begin_async_startup(Path(args.engine) if args.engine else None)
     return application.exec()
 

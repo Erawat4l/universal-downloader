@@ -856,6 +856,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !overlayReady.value }
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
+            splashScreenView.remove()
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIntent(intent)
@@ -1227,15 +1230,19 @@ private fun ArcApp(
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
     var startupProgress by remember { mutableFloatStateOf(0.12f) }
     var homeDataReady by remember { mutableStateOf(false) }
+    var showRealHome by rememberSaveable { mutableStateOf(false) }
     var splashOverlayVisible by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         if (!splashOverlayVisible) {
             onOverlayFirstFrame()
             DownloadManager.init(context)
             homeDataReady = true
+            showRealHome = true
             startupProgress = 1.0f
             return@LaunchedEffect
         }
+        // Let the first Compose frames start the splash animation smoothly before warming Python.
+        delay(48L)
         withContext(Dispatchers.IO) {
             runCatching {
                 if (!com.chaquo.python.Python.isStarted()) {
@@ -1258,6 +1265,22 @@ private fun ArcApp(
 
         homeDataReady = true
         startupProgress = 1.0f
+    }
+    LaunchedEffect(splashOverlayVisible, homeDataReady) {
+        if (!splashOverlayVisible && homeDataReady && !showRealHome) {
+            val noAnim = runCatching {
+                android.provider.Settings.Global.getFloat(
+                    context.contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            }.getOrDefault(false)
+            if (!noAnim) {
+                // Brief skeleton shimmer window after splash backdrop fade-in before 300ms crossfade.
+                delay(360L)
+            }
+            showRealHome = true
+        }
     }
     val jobs by DownloadManager.jobsState
     var cancelledJobIds by remember { mutableStateOf(setOf<String>()) }
@@ -3310,11 +3333,11 @@ private fun ArcApp(
                                     },
                                 )
                                 else -> Crossfade(
-                                    targetState = homeDataReady,
-                                    animationSpec = tween(durationMillis = 200),
+                                    targetState = showRealHome,
+                                    animationSpec = tween(durationMillis = 300),
                                     label = "HomeSkeletonCrossfade",
-                                ) { isHomeReady ->
-                                    if (!isHomeReady) {
+                                ) { showHome ->
+                                    if (!showHome) {
                                         HomeSkeleton()
                                     } else {
                                         HomeScreen(
