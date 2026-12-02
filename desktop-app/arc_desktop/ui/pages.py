@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QSize, Signal
 
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .. import theme
 from ..models import prioritize_audio_choices
 from ..store import human_size
+from . import icons
 from .widgets import (
     AsyncImage, ChipBar, EmptyState, JobCard, LibraryCard, SectionHeader,
     StatusPill, ThinkingCard, card, divider, label,
@@ -109,21 +110,21 @@ class HomePage(QWidget):
         header, header_layout = card("horizontal", 12, 0, "Card")
         header.setObjectName("")
         header.setStyleSheet("background: transparent; border: none;")
-        brand_tile = QLabel("\u21E9")
-        brand_tile.setFixedSize(42, 42)
+        brand_tile = QLabel()
+        brand_tile.setFixedSize(44, 44)
         brand_tile.setAlignment(Qt.AlignCenter)
+        brand_tile.setPixmap(icons.pixmap("download", theme.ARC_BLACK, 22))
         brand_tile.setStyleSheet(
-            f"background-color: {theme.ARC_WHITE}; color: {theme.ARC_BLACK};"
-            f" border-radius: 14px; font-size: 20px; font-weight: 800;"
+            f"background-color: {theme.ARC_WHITE}; border-radius: 14px;"
         )
         header_layout.addWidget(brand_tile)
         title_column = QVBoxLayout()
         title_column.setContentsMargins(0, 0, 0, 0)
         title_column.setSpacing(1)
         brand = QLabel("ARC")
-        brand.setObjectName("NavBrand")
-        sub = QLabel("Universal Downloader for Windows")
-        sub.setObjectName("NavBrandSub")
+        brand.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 16px; font-weight: 700;")
+        sub = QLabel("Universal Downloader")
+        sub.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 12px; font-weight: 500;")
         title_column.addWidget(brand)
         title_column.addWidget(sub)
         header_layout.addLayout(title_column)
@@ -133,30 +134,47 @@ class HomePage(QWidget):
         scroll.add(header)
 
         hero = QVBoxLayout()
-        hero.setContentsMargins(2, 6, 2, 0)
-        hero.setSpacing(5)
-        hero.addWidget(label("Paste a link or search", "ScreenTitle"))
-        hero.addWidget(label("Download and stream media directly on your PC", "ScreenSubtitle"))
+        hero.setContentsMargins(2, 6, 2, 2)
+        hero.setSpacing(6)
+        hero_title = label("Universal Downloader", "ScreenTitle")
+        hero_title.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 28px; font-weight: 700;")
+        hero_sub = label("Paste a link. Get your media.", "ScreenSubtitle")
+        hero_sub.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 13px; font-weight: 400;")
+        hero.addWidget(hero_title)
+        hero.addWidget(hero_sub)
         scroll.add_layout(hero)
 
-        input_card, input_layout = card("vertical", 12)
         input_shell = QFrame()
         input_shell.setObjectName("InputShell")
+        input_shell.setStyleSheet(
+            f"QFrame#InputShell {{ background-color: {theme.ARC_SURFACE};"
+            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 16px; }}"
+            f"QFrame#InputShell:focus-within {{ border: 1px solid #4A4A4A; }}"
+        )
         shell_row = QHBoxLayout(input_shell)
-        shell_row.setContentsMargins(12, 6, 8, 6)
-        shell_row.setSpacing(6)
+        shell_row.setContentsMargins(14, 7, 10, 7)
+        shell_row.setSpacing(8)
+
+        link_badge = QLabel()
+        link_badge.setFixedSize(20, 20)
+        link_badge.setAlignment(Qt.AlignCenter)
+        link_badge.setPixmap(icons.pixmap("link", theme.ARC_MUTED, 18))
+        shell_row.addWidget(link_badge)
 
         self.input_field = QLineEdit()
-        self.input_field.setPlaceholderText("Paste link, YouTube URL, or search movies/shows")
+        self.input_field.setPlaceholderText("Link or search")
         self.input_field.setStyleSheet(
-            "background: transparent; border: none; padding: 6px 4px; font-size: 13px;"
+            "background: transparent; border: none; padding: 8px 4px; font-size: 13px;"
         )
         self.input_field.setClearButtonEnabled(True)
         self.input_field.returnPressed.connect(self._submit)
         shell_row.addWidget(self.input_field, 1)
 
-        self.torrent_button = QPushButton(".torrent")
-        self.torrent_button.setObjectName("InputTag")
+        self.torrent_button = QPushButton("")
+        self.torrent_button.setObjectName("Ghost")
+        self.torrent_button.setIcon(icons.icon("folder", theme.ARC_MUTED, 18))
+        self.torrent_button.setIconSize(QSize(18, 18))
+        self.torrent_button.setFixedSize(34, 34)
         self.torrent_button.setCursor(Qt.PointingHandCursor)
         self.torrent_button.setToolTip("Open local .torrent file")
         self.torrent_button.clicked.connect(self._pick_torrent)
@@ -167,16 +185,16 @@ class HomePage(QWidget):
         self.paste_button.setCursor(Qt.PointingHandCursor)
         self.paste_button.clicked.connect(self._paste)
         shell_row.addWidget(self.paste_button)
-        input_layout.addWidget(input_shell)
+        scroll.add(input_shell)
 
-        self.analyze_button = QPushButton("Analyze")
+        self.analyze_button = QPushButton("  Analyze")
         self.analyze_button.setObjectName("Primary")
-        self.analyze_button.setFixedHeight(48)
+        self.analyze_button.setIcon(icons.icon("search", theme.ARC_BLACK, 18))
+        self.analyze_button.setIconSize(QSize(18, 18))
+        self.analyze_button.setFixedHeight(50)
         self.analyze_button.setCursor(Qt.PointingHandCursor)
         self.analyze_button.clicked.connect(self._submit)
-        input_layout.addWidget(self.analyze_button)
-
-        scroll.add(input_card)
+        scroll.add(self.analyze_button)
 
         self.recent_header = SectionHeader("Recent Downloads", "See Library")
         if self.recent_header.clicked is not None:
@@ -202,10 +220,11 @@ class HomePage(QWidget):
         self.analyze_button.setEnabled(not busy)
         self.input_field.setEnabled(not busy)
         self.status_pill.set_text("Analyzing..." if busy else "Ready",
-                                  theme.ARC_WHITE if busy else theme.ARC_MUTED)
+                                  theme.ARC_WHITE if busy else theme.ARC_MUTED,
+                                  pulsing=busy)
 
-    def set_status_pill(self, text: str, color: Optional[str] = None) -> None:
-        self.status_pill.set_text(text, color or theme.ARC_MUTED)
+    def set_status_pill(self, text: str, color: Optional[str] = None, pulsing: bool = False) -> None:
+        self.status_pill.set_text(text, color or theme.ARC_MUTED, pulsing=pulsing)
 
     def set_recent(self, entries: list[dict], on_open, on_folder, on_delete) -> None:
         for old in self._recent_cards:
@@ -220,8 +239,9 @@ class HomePage(QWidget):
             self.recent_host.addWidget(card_widget)
             self._recent_cards.append(card_widget)
         if not self._recent_cards:
-            empty = EmptyState("No Downloads Yet",
-                               "Finished files appear here and in the Library tab.")
+            empty = EmptyState("Nothing here yet",
+                               "Paste a link to begin.",
+                               icon_name="link")
             self.recent_host.addWidget(empty)
             self._recent_cards.append(empty)  # type: ignore[arg-type]
 

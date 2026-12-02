@@ -14,15 +14,16 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
-from PySide6.QtCore import Qt, QUrl, Signal, QRectF
+from PySide6.QtCore import Qt, QUrl, Signal, QRectF, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
-    QVBoxLayout, QWidget,
+    QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QProgressBar,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .. import theme
+from . import icons
 
 
 # --------------------------------------------------------------------- helpers
@@ -76,34 +77,63 @@ class SectionHeader(QWidget):
 
 
 class StatusPill(QWidget):
-    """Small monochrome rounded status token, matching the APK badge pill."""
+    """Small outlined monochrome status token matching the APK badge pill."""
 
     def __init__(self, text: str = "Ready", parent=None) -> None:
         super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 5, 12, 5)
+        layout.setContentsMargins(11, 5, 13, 5)
         layout.setSpacing(7)
         self.dot = QLabel()
-        self.dot.setFixedSize(6, 6)
+        self.dot.setFixedSize(7, 7)
+        self._dot_opacity = QGraphicsOpacityEffect(self.dot)
+        self._dot_opacity.setOpacity(1.0)
+        self.dot.setGraphicsEffect(self._dot_opacity)
+        self._pulse_anim = QPropertyAnimation(self._dot_opacity, b"opacity", self)
+        self._pulse_anim.setDuration(750)
+        self._pulse_anim.setStartValue(0.25)
+        self._pulse_anim.setEndValue(1.0)
+        self._pulse_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._pulse_anim.setLoopCount(-1)
+        self._pulse_forward = True
+        self._pulse_anim.finished.connect(self._invert_pulse)
         self.text_label = QLabel(text)
         self.text_label.setStyleSheet(
-            f"color: {theme.ARC_WHITE}; font-size: 11px; font-weight: 600;"
+            f"color: {theme.ARC_WHITE}; font-size: 12px; font-weight: 600;"
         )
         layout.addWidget(self.dot)
         layout.addWidget(self.text_label)
         self.set_style(theme.ARC_MUTED)
 
+    def _invert_pulse(self) -> None:
+        pass
+
     def set_style(self, color: str) -> None:
-        self.dot.setStyleSheet(f"background-color: {color}; border-radius: 3px;")
+        self.dot.setStyleSheet(f"background-color: {color}; border-radius: 3.5px;")
         self.setStyleSheet(
-            f"StatusPill {{ background-color: {theme.ARC_SURFACE};"
-            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 12px; }}"
+            f"StatusPill {{ background-color: transparent;"
+            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 14px; }}"
         )
 
-    def set_text(self, text: str, color: Optional[str] = None) -> None:
+    def set_pulsing(self, active: bool) -> None:
+        if active:
+            if self._pulse_anim.state() != QPropertyAnimation.Running:
+                self._pulse_anim.setKeyValueAt(0.0, 1.0)
+                self._pulse_anim.setKeyValueAt(0.5, 0.25)
+                self._pulse_anim.setKeyValueAt(1.0, 1.0)
+                self._pulse_anim.start()
+        else:
+            if self._pulse_anim.state() == QPropertyAnimation.Running:
+                self._pulse_anim.stop()
+            self._dot_opacity.setOpacity(1.0)
+
+    def set_text(self, text: str, color: Optional[str] = None, pulsing: Optional[bool] = None) -> None:
         self.text_label.setText(text)
         if color:
             self.set_style(color)
+        if pulsing is not None:
+            self.set_pulsing(pulsing)
 
 
 class ChipBar(QWidget):
@@ -290,27 +320,30 @@ class AsyncImage(QWidget):
 
 
 class EmptyState(QFrame):
-    def __init__(self, title: str, detail: str, glyph: str = "\u2197", parent=None) -> None:
+    def __init__(self, title: str, detail: str, glyph: str = "link", parent=None,
+                 icon_name: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 26, 24, 26)
-        layout.setSpacing(6)
+        layout.setContentsMargins(24, 28, 24, 28)
+        layout.setSpacing(8)
         layout.setAlignment(Qt.AlignCenter)
 
-        tile = QLabel(glyph)
+        key = icon_name or ("link" if glyph in ("\u2197", "link", "") else glyph)
+        tile = QLabel()
         tile.setFixedSize(52, 52)
         tile.setAlignment(Qt.AlignCenter)
+        tile.setPixmap(icons.pixmap(key, theme.ARC_WHITE, 22))
         tile.setStyleSheet(
-            f"background-color: {theme.ARC_RAISED}; border-radius: 14px;"
-            f" color: {theme.ARC_WHITE}; font-size: 22px;"
+            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
+            f" border-radius: 15px;"
         )
         wrapper = QHBoxLayout()
         wrapper.addStretch(1)
         wrapper.addWidget(tile)
         wrapper.addStretch(1)
         layout.addLayout(wrapper)
-        layout.addSpacing(6)
+        layout.addSpacing(4)
 
         title_label = label(title, "SectionHeader")
         title_label.setAlignment(Qt.AlignCenter)

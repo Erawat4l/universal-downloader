@@ -490,13 +490,13 @@ class MainWindow(QMainWindow):
         if len(self.nav_buttons) > 1 and hasattr(self.nav_buttons[1], "set_badge_count"):
             self.nav_buttons[1].set_badge_count(running)
         if running > 0:
-            self.home_page.set_status_pill(f"Downloading {running}", theme.ARC_WHITE)
+            self.home_page.set_status_pill(f"Downloading {running}", theme.ARC_WHITE, pulsing=True)
         elif self._active_resolve_job_id:
-            self.home_page.set_status_pill("Analyzing...", theme.ARC_WHITE)
+            self.home_page.set_status_pill("Analyzing...", theme.ARC_WHITE, pulsing=True)
         elif self._active_search_job_id:
-            self.home_page.set_status_pill("Searching...", theme.ARC_WHITE)
+            self.home_page.set_status_pill("Searching...", theme.ARC_WHITE, pulsing=True)
         else:
-            self.home_page.set_status_pill("Ready", theme.ARC_MUTED)
+            self.home_page.set_status_pill("Ready", theme.ARC_MUTED, pulsing=False)
 
     # ============================================================ ANALYZE FLOW
     def analyze_input(self, raw_input: str) -> None:
