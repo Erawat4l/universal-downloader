@@ -121,7 +121,7 @@ class HomePage(QWidget):
         title_column.setContentsMargins(0, 0, 0, 0)
         title_column.setSpacing(1)
         brand = QLabel("ARC")
-        brand.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 16px; font-weight: 700;")
+        brand.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 15px; font-weight: 700;")
         sub = QLabel("Universal Downloader")
         sub.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 12px; font-weight: 500;")
         title_column.addWidget(brand)

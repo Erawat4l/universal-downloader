@@ -84,7 +84,7 @@ QPushButton#NavButton:disabled {{
 
 QLabel#NavBrand {{
     color: {ARC_WHITE};
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
 }}
 QLabel#NavBrandSub {{
@@ -124,8 +124,8 @@ QFrame#LogBox {{
     border-radius: 14px;
 }}
 QFrame#ErrorBanner {{
-    background-color: #161010;
-    border: 1px solid #4A2424;
+    background-color: {ARC_SURFACE};
+    border: 1px solid {ARC_BORDER_STRONG};
     border-radius: 16px;
 }}
 QFrame#InputShell {{

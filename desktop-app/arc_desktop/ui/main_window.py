@@ -21,11 +21,11 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize, QPoint, QRect, QRectF, QProcess, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QPolygon
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize, QPoint, QRect, QRectF, QProcess, QParallelAnimationGroup, QPropertyAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygon, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QStackedWidget, QVBoxLayout, QWidget, QGraphicsOpacityEffect,
+    QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget, QGraphicsOpacityEffect,
 )
 
 from .. import __version__, theme
@@ -42,7 +42,7 @@ from .pages import (
     SearchPage, SettingsPage, VIDEO_QUALITY_DEFAULTS, prioritize_audio_choices,
 )
 from .player import ArcPlayerDialog
-from .widgets import Toast
+from .widgets import Toast, app_icon_path, apply_windows_dark_titlebar
 
 POLL_INTERVAL_MS = 400          # same cadence as the APK's LaunchedEffect(jobs)
 THINK_TICK_MS = 350             # same cadence as the animated thinking dots
@@ -134,8 +134,13 @@ class MainWindow(QMainWindow):
         self.bridge = bridge
         self.store = store
         self.setWindowTitle("Arc \u2014 Universal Downloader")
+        icon_file = app_icon_path()
+        if icon_file:
+            self.setWindowIcon(QIcon(icon_file))
         self.setMinimumSize(900, 600)
+        self.setAcceptDrops(True)
         self._restore_window_geometry()
+        apply_windows_dark_titlebar(self)
 
         self.jobs: dict[str, dict] = {}
         self.results: list[dict] = []
@@ -190,8 +195,70 @@ class MainWindow(QMainWindow):
 
         self.toast = Toast(self)
         self._wire_signals()
+        self._wire_shortcuts()
         self._home_context_page = self.home_page
         self._select_nav(0)
+
+    def _wire_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self._select_nav(0))
+        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self._select_nav(1))
+        QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self._select_nav(2))
+        QShortcut(QKeySequence("Ctrl+4"), self, activated=lambda: self._select_nav(3))
+        QShortcut(QKeySequence("Ctrl+V"), self, activated=self._shortcut_paste)
+        QShortcut(QKeySequence("Alt+Left"), self, activated=self._shortcut_back)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._shortcut_back)
+
+    def _shortcut_paste(self) -> None:
+        focused = QApplication.focusWidget()
+        if isinstance(focused, (QLineEdit, QPlainTextEdit)):
+            if focused is self.home_page.input_field:
+                focused.paste()
+            else:
+                focused.paste()
+            return
+        if self.pages.currentWidget() is self.home_page:
+            text = (QApplication.clipboard().text() or "").strip()
+            if text:
+                self.home_page.set_input(text)
+                self.home_page.input_field.setFocus()
+
+    def _shortcut_back(self) -> None:
+        cur = self.pages.currentWidget()
+        if cur is self.analysis_page:
+            self._back_from_analysis()
+        elif cur is self.search_page:
+            self._back_from_search()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime is not None and (mime.hasUrls() or mime.hasText()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime is None:
+            return
+        dropped = ""
+        if mime.hasUrls():
+            urls = mime.urls()
+            if urls:
+                local = urls[0].toLocalFile()
+                dropped = local or urls[0].toString()
+        elif mime.hasText():
+            dropped = mime.text()
+        dropped = (dropped or "").strip().strip('"')
+        if dropped:
+            self._home_context_page = self.home_page
+            self._select_nav(0)
+            self.home_page.set_input(dropped)
+            self.home_page.input_field.setFocus()
+            event.acceptProposedAction()
 
     def _restore_window_geometry(self) -> None:
         w = int(self.store.get("window_w", 0) or 0)
@@ -348,20 +415,36 @@ class MainWindow(QMainWindow):
             return str(Path(self.download_dir()))
 
     def _show_page(self, destination: QWidget) -> None:
-        """Switch pages with a short, restrained fade like the APK transitions."""
+        """Switch pages with a 160ms fade and subtle 8px slide-up like the APK."""
         if self.pages.currentWidget() is destination:
             return
+        prev_anim = getattr(self, "_page_animation", None)
+        if prev_anim is not None:
+            prev_anim.stop()
         self.pages.setCurrentWidget(destination)
+        destination.move(0, 8)
         effect = QGraphicsOpacityEffect(destination)
         destination.setGraphicsEffect(effect)
         effect.setOpacity(0.0)
-        animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(170)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setEasingCurve(QEasingCurve.OutCubic)
-        animation.start()
-        self._page_animation = animation
+
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(160)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.OutCubic)
+
+        slide = QPropertyAnimation(destination, b"pos", self)
+        slide.setDuration(160)
+        slide.setStartValue(QPoint(0, 8))
+        slide.setEndValue(QPoint(0, 0))
+        slide.setEasingCurve(QEasingCurve.OutCubic)
+
+        group = QParallelAnimationGroup(self)
+        group.addAnimation(fade)
+        group.addAnimation(slide)
+        group.finished.connect(lambda: destination.move(0, 0))
+        group.start()
+        self._page_animation = group
 
     def _select_nav(self, index: int) -> None:
         for position, button in enumerate(self.nav_buttons):

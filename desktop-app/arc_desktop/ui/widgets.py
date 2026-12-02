@@ -13,6 +13,8 @@ AsyncImage (Coil)            ->  AsyncImage
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+import sys
 from typing import Iterable, Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal, QRectF, QSize, QTimer, QPropertyAnimation, QVariantAnimation, QEasingCurve
@@ -511,7 +513,7 @@ class _SpinnerRing(QWidget):
         self._timer.stop()
         self._icon_name = "close" if is_error else "check"
         self._icon_color = theme.ARC_ERROR if is_error else theme.ARC_WHITE
-        self._border_color = "#4A2424" if is_error else theme.ARC_BORDER_SUBTLE
+        self._border_color = theme.ARC_BORDER_STRONG if is_error else theme.ARC_BORDER_SUBTLE
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -1087,3 +1089,35 @@ class Toast(QWidget):
             self.move(18, max(12, parent.height() - self.height() - 18))
         self.raise_()
         self.show()
+
+
+def app_icon_path() -> str:
+    """Locate desktop-app/assets/arc.ico in source checkouts or frozen builds."""
+    here = Path(__file__).resolve()
+    for candidate in (
+        here.parents[2] / "assets" / "arc.ico",
+        here.parents[3] / "desktop-app" / "assets" / "arc.ico",
+        Path(getattr(sys, "_MEIPASS", ".")) / "assets" / "arc.ico",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return ""
+
+
+def apply_windows_dark_titlebar(widget: QWidget) -> None:
+    """Enable dark titlebar + #050505 caption/border on Windows 10/11 (BGR COLORREF)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        bgr = ctypes.c_uint(0x00050505)  # COLORREF is 0x00BBGGRR for #050505
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(bgr), ctypes.sizeof(bgr))
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(bgr), ctypes.sizeof(bgr))
+    except Exception:
+        pass

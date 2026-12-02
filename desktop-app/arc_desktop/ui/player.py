@@ -21,17 +21,19 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider,
-    QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QSlider, QVBoxLayout, QWidget,
 )
 
 from .. import theme
 from ..models import resolve_track_for_quality
+from . import icons
+from .widgets import ChipBar, app_icon_path, apply_windows_dark_titlebar
 
 
 _TIMECODE_RE = re.compile(
@@ -105,9 +107,14 @@ class ArcPlayerDialog(QDialog):
         self.bridge = bridge
         self.target = dict(target or {})
         self.setWindowTitle(f"ARC Player — {self.target.get('title') or 'Stream'}")
+        icon_path = app_icon_path()
+        if icon_path:
+            self.setWindowIcon(QIcon(icon_path))
         self.resize(1040, 620)
         self.setMinimumSize(640, 400)
+        self.setMouseTracking(True)
         self.setStyleSheet(f"QDialog {{ background-color: {theme.ARC_BLACK}; }}")
+        apply_windows_dark_titlebar(self)
 
         self._signals = _PlayerSignals(self)
         self._signals.proxy_ready.connect(self._on_proxy_ready)
@@ -117,6 +124,7 @@ class ArcPlayerDialog(QDialog):
         self._selected_quality = str(self.target.get("current_quality") or "Best Available")
         self._selected_audio_lang = str(self.target.get("selected_audio_lang") or "")
         self._selected_sub_lang = str(self.target.get("selected_sub_lang") or "")
+        self._selected_sub_chip = "Off"
         self._override_audio_url = ""
         self._using_fallback = False
         self._lazy_proxy_url = ""
@@ -128,6 +136,10 @@ class ArcPlayerDialog(QDialog):
         self._has_audio_slave = False
         self._speed = 1.0
         self._closing = False
+        self._hud_visible = True
+        self._locked = False
+        self._settings_open = False
+        self._last_mouse_pos = QPoint(-1, -1)
         self._sub_cues: list[tuple[int, int, str]] = []
         self._sub_starts: list[int] = []
         self._last_cue_text = ""
@@ -164,6 +176,17 @@ class ArcPlayerDialog(QDialog):
         self._stall_timer = QTimer(self)
         self._stall_timer.setSingleShot(True)
         self._stall_timer.timeout.connect(self._on_stall_timeout)
+
+        self._hud_timer = QTimer(self)
+        self._hud_timer.setSingleShot(True)
+        self._hud_timer.setInterval(3000)
+        self._hud_timer.timeout.connect(self._on_hud_timeout)
+        self._hud_timer.start()
+
+        self._unlock_timer = QTimer(self)
+        self._unlock_timer.setSingleShot(True)
+        self._unlock_timer.setInterval(3000)
+        self._unlock_timer.timeout.connect(lambda: self._unlock_pill.setVisible(False))
 
         self._load_active_source()
         if self._selected_sub_lang and self._selected_sub_lang.lower() != "off":
@@ -230,84 +253,83 @@ class ArcPlayerDialog(QDialog):
                 combined.append({"language": k, "url": str(self.target.get("target_url") or mapped_url)})
         return combined
 
+    def _hud_icon_btn(self, icon_name: str, tooltip: str, size: int = 38, icon_size: int = 17) -> QPushButton:
+        btn = QPushButton()
+        btn.setIcon(icons.icon(icon_name, theme.ARC_WHITE, icon_size))
+        btn.setIconSize(QSize(icon_size, icon_size))
+        btn.setFixedSize(size, size)
+        btn.setToolTip(tooltip)
+        btn.setCursor(Qt.PointingHandCursor)
+        radius = size // 2
+        btn.setStyleSheet(
+            f"QPushButton {{"
+            f"  background-color: rgba(17, 17, 17, 224);"
+            f"  color: {theme.ARC_WHITE};"
+            f"  border: 1px solid {theme.ARC_BORDER_STRONG};"
+            f"  border-radius: {radius}px;"
+            f"  padding: 0px;"
+            f"}}"
+            f"QPushButton:hover {{ background-color: {theme.ARC_RAISED}; border-color: {theme.ARC_MUTED}; }}"
+        )
+        return btn
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Top HUD bar
-        top_bar = QWidget()
-        top_bar.setStyleSheet(
-            f"background-color: {theme.ARC_SURFACE}; border-bottom: 1px solid {theme.ARC_BORDER};"
-        )
-        top_layout = QHBoxLayout(top_bar)
-        top_layout.setContentsMargins(14, 10, 14, 10)
-        top_layout.setSpacing(10)
-
-        self.title_label = QLabel(str(self.target.get("title") or "ARC Player"))
-        self.title_label.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 15px; font-weight: 600;")
-        top_layout.addWidget(self.title_label, 1)
-
-        self.status_badge = QLabel("Buffering...")
-        self.status_badge.setStyleSheet(
-            f"background-color: {theme.ARC_RAISED}; color: {theme.ARC_MUTED};"
-            f" border: 1px solid {theme.ARC_BORDER_STRONG}; border-radius: 10px;"
-            f" padding: 4px 10px; font-size: 12px; font-weight: 600;"
-        )
-        top_layout.addWidget(self.status_badge)
-
-        self.aspect_btn = QPushButton("Fit")
-        self.aspect_btn.setObjectName("Chip")
-        self.aspect_btn.setCursor(Qt.PointingHandCursor)
-        self.aspect_btn.clicked.connect(self._toggle_aspect)
-        top_layout.addWidget(self.aspect_btn)
-
-        self.fullscreen_btn = QPushButton("Fullscreen")
-        self.fullscreen_btn.setObjectName("Chip")
-        self.fullscreen_btn.setCursor(Qt.PointingHandCursor)
-        self.fullscreen_btn.clicked.connect(self._toggle_fullscreen)
-        top_layout.addWidget(self.fullscreen_btn)
-
-        root.addWidget(top_bar)
-
-        # Video viewport (or centered icon for audio-only)
+        # Video viewport (or centered card for audio-only) + overlaid HUD
         viewport = QWidget()
-        viewport.setStyleSheet(f"background-color: #000000;")
+        viewport.setMouseTracking(True)
+        viewport.setStyleSheet(f"background-color: {theme.ARC_BLACK};")
+        viewport.installEventFilter(self)
         vp_layout = QVBoxLayout(viewport)
         vp_layout.setContentsMargins(0, 0, 0, 0)
         vp_layout.setSpacing(0)
 
         self.video_widget = QVideoWidget()
+        self.video_widget.setMouseTracking(True)
         self.video_widget.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.video_widget.installEventFilter(self)
         vp_layout.addWidget(self.video_widget, 1)
 
+        self._audio_banner: Optional[QWidget] = None
         if self.target.get("is_audio_only"):
-            audio_banner = QLabel(f"Audio Stream\n{self.target.get('title') or 'Playing audio'}")
+            banner_wrap = QWidget()
+            banner_wrap.setMouseTracking(True)
+            banner_wrap.setStyleSheet(f"background-color: {theme.ARC_BLACK};")
+            bw_layout = QVBoxLayout(banner_wrap)
+            bw_layout.setAlignment(Qt.AlignCenter)
+            bw_layout.setSpacing(10)
+            audio_ico = QLabel()
+            audio_ico.setAlignment(Qt.AlignCenter)
+            audio_ico.setPixmap(icons.pixmap("volume", theme.ARC_WHITE, 34))
+            audio_banner = QLabel(str(self.target.get("title") or "Playing audio"))
             audio_banner.setAlignment(Qt.AlignCenter)
             audio_banner.setWordWrap(True)
+            audio_banner.setMaximumWidth(520)
             audio_banner.setStyleSheet(
-                f"color: {theme.ARC_WHITE}; background-color: #080808;"
-                f" font-size: 16px; font-weight: 700; padding: 24px;"
+                f"color: {theme.ARC_WHITE}; font-size: 15px; font-weight: 700;"
             )
-            vp_layout.addWidget(audio_banner, 1)
+            audio_sub = QLabel("Audio Stream")
+            audio_sub.setAlignment(Qt.AlignCenter)
+            audio_sub.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 12px; font-weight: 500;")
+            bw_layout.addWidget(audio_ico)
+            bw_layout.addWidget(audio_banner)
+            bw_layout.addWidget(audio_sub)
+            vp_layout.addWidget(banner_wrap, 1)
+            banner_wrap.installEventFilter(self)
+            self._audio_banner = banner_wrap
             self.video_widget.setVisible(False)
 
-        self.sub_overlay = QLabel(viewport)
-        self.sub_overlay.setAlignment(Qt.AlignCenter)
-        self.sub_overlay.setWordWrap(True)
-        self.sub_overlay.setVisible(False)
-        self.sub_overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.sub_overlay.setStyleSheet(
-            f"background-color: rgba(5, 5, 5, 200); color: {theme.ARC_WHITE};"
-            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 10px;"
-            f" padding: 6px 14px; font-size: 16px; font-weight: 700;"
-        )
         self._viewport = viewport
+        root.addWidget(viewport, 1)
 
+        # Error banner (outside viewport overlays so Retry stays reachable)
         self.error_banner = QWidget()
         self.error_banner.setVisible(False)
         self.error_banner.setStyleSheet(
-            f"background-color: #201111; border-top: 1px solid #442222;"
+            f"background-color: {theme.ARC_SURFACE}; border-top: 1px solid {theme.ARC_BORDER_STRONG};"
         )
         err_layout = QHBoxLayout(self.error_banner)
         err_layout.setContentsMargins(16, 10, 16, 10)
@@ -315,117 +337,314 @@ class ArcPlayerDialog(QDialog):
         self.error_label.setStyleSheet(f"color: {theme.ARC_ERROR}; font-size: 12px; font-weight: 600;")
         retry_btn = QPushButton("Retry")
         retry_btn.setObjectName("Chip")
+        retry_btn.setIcon(icons.icon("refresh", theme.ARC_WHITE, 14))
         retry_btn.setCursor(Qt.PointingHandCursor)
         retry_btn.clicked.connect(self._retry_playback)
         err_layout.addWidget(self.error_label, 1)
         err_layout.addWidget(retry_btn)
-        vp_layout.addWidget(self.error_banner)
+        root.addWidget(self.error_banner)
 
-        root.addWidget(viewport, 1)
-
-        # Bottom controls panel
-        controls = QWidget()
-        controls.setStyleSheet(
-            f"background-color: {theme.ARC_SURFACE}; border-top: 1px solid {theme.ARC_BORDER};"
+        # Subtitle overlay inside viewport
+        self.sub_overlay = QLabel(viewport)
+        self.sub_overlay.setAlignment(Qt.AlignCenter)
+        self.sub_overlay.setWordWrap(True)
+        self.sub_overlay.setVisible(False)
+        self.sub_overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.sub_overlay.setStyleSheet(
+            f"background-color: rgba(5, 5, 5, 210); color: {theme.ARC_WHITE};"
+            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 10px;"
+            f" padding: 6px 14px; font-size: 15px; font-weight: 700;"
         )
-        ctrl_root = QVBoxLayout(controls)
-        ctrl_root.setContentsMargins(16, 10, 16, 12)
-        ctrl_root.setSpacing(8)
 
-        # Timeline row
-        time_row = QHBoxLayout()
-        time_row.setSpacing(10)
+        # Overlaid Top HUD: Back, Title Pill, Lock, Settings, Fullscreen
+        self._top_hud = QWidget(viewport)
+        self._top_hud.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._top_hud.setStyleSheet("background: transparent;")
+        top_layout = QHBoxLayout(self._top_hud)
+        top_layout.setContentsMargins(16, 14, 16, 8)
+        top_layout.setSpacing(10)
+
+        self.back_btn = self._hud_icon_btn("back", "Close player (Esc)", size=38, icon_size=18)
+        self.back_btn.clicked.connect(self.close)
+        top_layout.addWidget(self.back_btn)
+
+        title_pill = QFrame()
+        title_pill.setMaximumWidth(520)
+        title_pill.setStyleSheet(
+            f"QFrame {{"
+            f"  background-color: rgba(17, 17, 17, 224);"
+            f"  border: 1px solid {theme.ARC_BORDER_STRONG};"
+            f"  border-radius: 19px;"
+            f"}}"
+        )
+        tp_layout = QHBoxLayout(title_pill)
+        tp_layout.setContentsMargins(14, 6, 10, 6)
+        tp_layout.setSpacing(10)
+        self.title_label = QLabel(str(self.target.get("title") or "ARC Player"))
+        self.title_label.setMinimumWidth(60)
+        self.title_label.setStyleSheet(
+            f"background: transparent; border: none; color: {theme.ARC_WHITE};"
+            f" font-size: 13px; font-weight: 600;"
+        )
+        self.status_badge = QLabel("Buffering...")
+        self.status_badge.setStyleSheet(
+            f"background-color: {theme.ARC_RAISED}; color: {theme.ARC_MUTED};"
+            f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 10px;"
+            f" padding: 3px 9px; font-size: 12px; font-weight: 600;"
+        )
+        tp_layout.addWidget(self.title_label, 1)
+        tp_layout.addWidget(self.status_badge)
+        top_layout.addWidget(title_pill, 1)
+
+        top_layout.addStretch(1)
+
+        self.lock_btn = self._hud_icon_btn("lock", "Lock controls", size=38, icon_size=17)
+        self.lock_btn.clicked.connect(self._toggle_lock)
+        top_layout.addWidget(self.lock_btn)
+
+        self.settings_btn = self._hud_icon_btn("settings", "Player settings", size=38, icon_size=17)
+        self.settings_btn.clicked.connect(self._toggle_settings_sheet)
+        top_layout.addWidget(self.settings_btn)
+
+        self.fullscreen_btn = self._hud_icon_btn("fullscreen", "Fullscreen (F)", size=38, icon_size=17)
+        self.fullscreen_btn.clicked.connect(self._toggle_fullscreen)
+        top_layout.addWidget(self.fullscreen_btn)
+
+        # Overlaid Center Transport HUD (-10s, Play/Pause, +10s)
+        self._center_hud = QWidget(viewport)
+        self._center_hud.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._center_hud.setStyleSheet("background: transparent;")
+        c_layout = QHBoxLayout(self._center_hud)
+        c_layout.setContentsMargins(0, 0, 0, 0)
+        c_layout.setSpacing(22)
+
+        self.rewind_btn = self._hud_icon_btn("rewind10", "Rewind 10s (Left)", size=48, icon_size=22)
+        self.rewind_btn.clicked.connect(lambda: (self._seek_relative(-10_000), self._wake_hud()))
+
+        self.play_btn = QPushButton()
+        self.play_btn.setFixedSize(64, 64)
+        self.play_btn.setCursor(Qt.PointingHandCursor)
+        self.play_btn.setToolTip("Play / Pause (Space)")
+        self.play_btn.setIcon(icons.icon("pause", theme.ARC_BLACK, 26))
+        self.play_btn.setIconSize(QSize(26, 26))
+        self.play_btn.setStyleSheet(
+            f"QPushButton {{"
+            f"  background-color: {theme.ARC_WHITE};"
+            f"  color: {theme.ARC_BLACK};"
+            f"  border: none;"
+            f"  border-radius: 32px;"
+            f"  padding: 0px;"
+            f"}}"
+            f"QPushButton:hover {{ background-color: #DCDCDC; }}"
+        )
+        self.play_btn.clicked.connect(lambda: (self._toggle_play(), self._wake_hud()))
+
+        self.fwd_btn = self._hud_icon_btn("forward10", "Forward 10s (Right)", size=48, icon_size=22)
+        self.fwd_btn.clicked.connect(lambda: (self._seek_relative(10_000), self._wake_hud()))
+
+        c_layout.addWidget(self.rewind_btn)
+        c_layout.addWidget(self.play_btn)
+        c_layout.addWidget(self.fwd_btn)
+
+        # Unlock pill (shown only when locked & tapped/moved)
+        self._unlock_pill = QPushButton("  Unlock controls", viewport)
+        self._unlock_pill.setIcon(icons.icon("unlock", theme.ARC_BLACK, 16))
+        self._unlock_pill.setIconSize(QSize(16, 16))
+        self._unlock_pill.setCursor(Qt.PointingHandCursor)
+        self._unlock_pill.setVisible(False)
+        self._unlock_pill.setStyleSheet(
+            f"QPushButton {{"
+            f"  background-color: {theme.ARC_WHITE};"
+            f"  color: {theme.ARC_BLACK};"
+            f"  border: none;"
+            f"  border-radius: 18px;"
+            f"  padding: 8px 16px;"
+            f"  font-size: 13px;"
+            f"  font-weight: 600;"
+            f"}}"
+            f"QPushButton:hover {{ background-color: #DCDCDC; }}"
+        )
+        self._unlock_pill.clicked.connect(self._toggle_lock)
+
+        # Overlaid Bottom Seek Bar
+        self._bottom_hud = QFrame(viewport)
+        self._bottom_hud.setStyleSheet(
+            f"QFrame {{"
+            f"  background-color: rgba(17, 17, 17, 228);"
+            f"  border: 1px solid {theme.ARC_BORDER_STRONG};"
+            f"  border-radius: 16px;"
+            f"}}"
+        )
+        b_layout = QHBoxLayout(self._bottom_hud)
+        b_layout.setContentsMargins(16, 10, 16, 10)
+        b_layout.setSpacing(12)
+
+        slider_qss = (
+            f"QSlider {{ background: transparent; }}"
+            f"QSlider::groove:horizontal {{"
+            f"  background: {theme.ARC_BORDER_STRONG}; height: 4px; border-radius: 2px;"
+            f"}}"
+            f"QSlider::sub-page:horizontal {{"
+            f"  background: {theme.ARC_WHITE}; height: 4px; border-radius: 2px;"
+            f"}}"
+            f"QSlider::handle:horizontal {{"
+            f"  background: {theme.ARC_WHITE}; width: 14px; height: 14px;"
+            f"  margin: -5px 0; border-radius: 7px;"
+            f"}}"
+        )
+
         self.pos_label = QLabel("0:00")
-        self.pos_label.setStyleSheet(f"color: {theme.ARC_MUTED}; font-family: {theme.MONO_FAMILY}; font-size: 11px;")
+        self.pos_label.setStyleSheet(
+            f"background: transparent; border: none; color: {theme.ARC_MUTED};"
+            f" font-family: {theme.MONO_FAMILY}; font-size: 12px; font-weight: 500;"
+        )
         self.seek_slider = QSlider(Qt.Horizontal)
         self.seek_slider.setRange(0, 0)
         self.seek_slider.setCursor(Qt.PointingHandCursor)
+        self.seek_slider.setStyleSheet(slider_qss)
         self.seek_slider.sliderPressed.connect(self._on_scrub_start)
         self.seek_slider.sliderReleased.connect(self._on_scrub_end)
         self.seek_slider.sliderMoved.connect(self._on_scrub_moved)
         self.dur_label = QLabel("0:00")
-        self.dur_label.setStyleSheet(f"color: {theme.ARC_MUTED}; font-family: {theme.MONO_FAMILY}; font-size: 11px;")
-        time_row.addWidget(self.pos_label)
-        time_row.addWidget(self.seek_slider, 1)
-        time_row.addWidget(self.dur_label)
-        ctrl_root.addLayout(time_row)
+        self.dur_label.setStyleSheet(
+            f"background: transparent; border: none; color: {theme.ARC_MUTED};"
+            f" font-family: {theme.MONO_FAMILY}; font-size: 12px; font-weight: 500;"
+        )
 
-        # Transport + tracks row
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-
-        self.rewind_btn = QPushButton("-10s")
-        self.rewind_btn.setObjectName("Ghost")
-        self.rewind_btn.setCursor(Qt.PointingHandCursor)
-        self.rewind_btn.clicked.connect(lambda: self._seek_relative(-10_000))
-
-        self.play_btn = QPushButton("Pause")
-        self.play_btn.setObjectName("Primary")
-        self.play_btn.setCursor(Qt.PointingHandCursor)
-        self.play_btn.setMinimumWidth(84)
-        self.play_btn.clicked.connect(self._toggle_play)
-
-        self.fwd_btn = QPushButton("+10s")
-        self.fwd_btn.setObjectName("Ghost")
-        self.fwd_btn.setCursor(Qt.PointingHandCursor)
-        self.fwd_btn.clicked.connect(lambda: self._seek_relative(10_000))
-
-        bar.addWidget(self.rewind_btn)
-        bar.addWidget(self.play_btn)
-        bar.addWidget(self.fwd_btn)
-
-        bar.addSpacing(8)
-        self.mute_btn = QPushButton("Vol")
-        self.mute_btn.setObjectName("Ghost")
+        self.mute_btn = QPushButton()
+        self.mute_btn.setFixedSize(32, 32)
+        self.mute_btn.setIcon(icons.icon("volume", theme.ARC_WHITE, 16))
+        self.mute_btn.setIconSize(QSize(16, 16))
+        self.mute_btn.setToolTip("Mute (M)")
         self.mute_btn.setCursor(Qt.PointingHandCursor)
-        self.mute_btn.clicked.connect(self._toggle_mute)
+        self.mute_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; border-radius: 16px; padding: 0px; }}"
+            f"QPushButton:hover {{ background-color: {theme.ARC_RAISED}; }}"
+        )
+        self.mute_btn.clicked.connect(lambda: (self._toggle_mute(), self._wake_hud()))
+
         self.vol_slider = QSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(100)
-        self.vol_slider.setFixedWidth(90)
+        self.vol_slider.setFixedWidth(84)
+        self.vol_slider.setStyleSheet(slider_qss)
         self.vol_slider.valueChanged.connect(self._on_volume_changed)
-        bar.addWidget(self.mute_btn)
-        bar.addWidget(self.vol_slider)
 
-        bar.addStretch(1)
+        b_layout.addWidget(self.pos_label)
+        b_layout.addWidget(self.seek_slider, 1)
+        b_layout.addWidget(self.dur_label)
+        b_layout.addWidget(self.mute_btn)
+        b_layout.addWidget(self.vol_slider)
 
-        # Speed selector
-        self.speed_combo = QComboBox()
-        self.speed_combo.addItems(["0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"])
-        self.speed_combo.setCurrentText("1.0x")
-        self.speed_combo.currentTextChanged.connect(self._on_speed_changed)
-        bar.addWidget(self.speed_combo)
+        # In-player Settings Sheet overlay (monochrome chip rows)
+        self._settings_sheet = QFrame(viewport)
+        self._settings_sheet.setVisible(False)
+        self._settings_sheet.setStyleSheet(
+            f"QFrame {{"
+            f"  background-color: {theme.ARC_SURFACE};"
+            f"  border: 1px solid {theme.ARC_BORDER_STRONG};"
+            f"  border-radius: 18px;"
+            f"}}"
+        )
+        sheet_root = QVBoxLayout(self._settings_sheet)
+        sheet_root.setContentsMargins(18, 16, 18, 16)
+        sheet_root.setSpacing(10)
 
-        # Quality selector
-        self.quality_combo = QComboBox()
-        q_items = self._selectable_qualities or ["Original"]
-        self.quality_combo.addItems(q_items)
-        if self._selected_quality in q_items:
-            self.quality_combo.setCurrentText(self._selected_quality)
-        self.quality_combo.setVisible(bool(self._selectable_qualities))
-        self.quality_combo.currentTextChanged.connect(self._on_quality_changed)
-        bar.addWidget(self.quality_combo)
+        sh_head = QHBoxLayout()
+        sh_title = QLabel("Player Settings")
+        sh_title.setStyleSheet(
+            f"background: transparent; border: none; color: {theme.ARC_WHITE};"
+            f" font-size: 15px; font-weight: 700;"
+        )
+        sh_close = QPushButton()
+        sh_close.setFixedSize(30, 30)
+        sh_close.setIcon(icons.icon("close", theme.ARC_MUTED, 15))
+        sh_close.setIconSize(QSize(15, 15))
+        sh_close.setCursor(Qt.PointingHandCursor)
+        sh_close.setStyleSheet(
+            f"QPushButton {{ background: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 15px; padding: 0px; }}"
+            f"QPushButton:hover {{ border-color: {theme.ARC_MUTED}; }}"
+        )
+        sh_close.clicked.connect(self._close_settings_sheet)
+        sh_head.addWidget(sh_title, 1)
+        sh_head.addWidget(sh_close)
+        sheet_root.addLayout(sh_head)
 
-        # Audio track selector
-        self.audio_combo = QComboBox()
+        sh_scroll = QScrollArea()
+        sh_scroll.setWidgetResizable(True)
+        sh_scroll.setFrameShape(QFrame.NoFrame)
+        sh_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        sh_body = QWidget()
+        sh_body.setStyleSheet("background: transparent;")
+        sh_col = QVBoxLayout(sh_body)
+        sh_col.setContentsMargins(0, 4, 2, 4)
+        sh_col.setSpacing(12)
+
+        def _sec_label(text: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setStyleSheet(
+                f"background: transparent; border: none; color: {theme.ARC_MUTED};"
+                f" font-size: 12px; font-weight: 600;"
+            )
+            return lbl
+
+        # Quality
+        self._quality_lbl = _sec_label("Quality")
+        self.quality_chips = ChipBar(wrap=True)
+        if self._selectable_qualities:
+            self.quality_chips.set_items(self._selectable_qualities, self._selected_quality)
+        else:
+            self._quality_lbl.setVisible(False)
+            self.quality_chips.setVisible(False)
+        self.quality_chips.selected.connect(self._on_quality_changed)
+        sh_col.addWidget(self._quality_lbl)
+        sh_col.addWidget(self.quality_chips)
+
+        # Playback Speed
+        sh_col.addWidget(_sec_label("Playback Speed"))
+        self.speed_chips = ChipBar(wrap=True)
+        self.speed_chips.set_items(["0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"], "1.0x")
+        self.speed_chips.selected.connect(self._on_speed_changed)
+        sh_col.addWidget(self.speed_chips)
+
+        # Audio Track
         a_items = [a["language"] for a in self._audio_options]
-        if a_items:
-            self.audio_combo.addItems(a_items)
-            if self._selected_audio_lang in a_items:
-                self.audio_combo.setCurrentText(self._selected_audio_lang)
-        self.audio_combo.setVisible(len(a_items) > 1)
-        self.audio_combo.currentTextChanged.connect(self._on_audio_changed)
-        bar.addWidget(self.audio_combo)
+        self._audio_lbl = _sec_label("Audio Track")
+        self.audio_chips = ChipBar(wrap=True)
+        if len(a_items) > 1:
+            self.audio_chips.set_items(a_items, self._selected_audio_lang or a_items[0])
+        else:
+            self._audio_lbl.setVisible(False)
+            self.audio_chips.setVisible(False)
+        self.audio_chips.selected.connect(self._on_audio_changed)
+        sh_col.addWidget(self._audio_lbl)
+        sh_col.addWidget(self.audio_chips)
 
-        # Subtitles selector (uploaded/manual + local .srt/.vtt)
-        self.sub_combo = QComboBox()
-        self._populate_sub_combo()
-        self.sub_combo.setVisible(not bool(self.target.get("is_audio_only")))
-        self.sub_combo.currentIndexChanged.connect(self._on_sub_index_changed)
-        bar.addWidget(self.sub_combo)
+        # Subtitles (Off + languages + Load .srt/.vtt)
+        self._sub_lbl = _sec_label("Subtitles")
+        self.sub_chips = ChipBar(wrap=True)
+        self._populate_sub_chips()
+        if self.target.get("is_audio_only"):
+            self._sub_lbl.setVisible(False)
+            self.sub_chips.setVisible(False)
+        self.sub_chips.selected.connect(self._on_sub_chip_selected)
+        sh_col.addWidget(self._sub_lbl)
+        sh_col.addWidget(self.sub_chips)
 
-        ctrl_root.addLayout(bar)
-        root.addWidget(controls)
+        # Aspect ratio
+        self._aspect_lbl = _sec_label("Video Frame")
+        self.aspect_chips = ChipBar(wrap=False)
+        self.aspect_chips.set_items(["Fit", "Crop"], "Fit")
+        if self.target.get("is_audio_only"):
+            self._aspect_lbl.setVisible(False)
+            self.aspect_chips.setVisible(False)
+        self.aspect_chips.selected.connect(self._set_aspect_mode)
+        sh_col.addWidget(self._aspect_lbl)
+        sh_col.addWidget(self.aspect_chips)
+
+        sh_col.addStretch(1)
+        sh_scroll.setWidget(sh_body)
+        sheet_root.addWidget(sh_scroll, 1)
 
     def _wire_player_events(self) -> None:
         self._player.positionChanged.connect(self._on_position_changed)
@@ -435,13 +654,13 @@ class ArcPlayerDialog(QDialog):
         self._player.errorOccurred.connect(self._on_player_error)
 
     def _wire_shortcuts(self) -> None:
-        QShortcut(QKeySequence(Qt.Key_Space), self, activated=self._toggle_play)
-        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self._seek_relative(-10_000))
-        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self._seek_relative(10_000))
+        QShortcut(QKeySequence(Qt.Key_Space), self, activated=lambda: (self._toggle_play(), self._wake_hud()))
+        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: (self._seek_relative(-10_000), self._wake_hud()))
+        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: (self._seek_relative(10_000), self._wake_hud()))
         QShortcut(QKeySequence(Qt.Key_F), self, activated=self._toggle_fullscreen)
-        QShortcut(QKeySequence(Qt.Key_M), self, activated=self._toggle_mute)
-        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: self.vol_slider.setValue(min(100, self.vol_slider.value() + 10)))
-        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: self.vol_slider.setValue(max(0, self.vol_slider.value() - 10)))
+        QShortcut(QKeySequence(Qt.Key_M), self, activated=lambda: (self._toggle_mute(), self._wake_hud()))
+        QShortcut(QKeySequence(Qt.Key_Up), self, activated=lambda: (self.vol_slider.setValue(min(100, self.vol_slider.value() + 10)), self._wake_hud()))
+        QShortcut(QKeySequence(Qt.Key_Down), self, activated=lambda: (self.vol_slider.setValue(max(0, self.vol_slider.value() - 10)), self._wake_hud()))
 
     # -------------------------------------------------------- active track
     def _active_track(self) -> dict:
@@ -602,7 +821,7 @@ class ArcPlayerDialog(QDialog):
 
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         playing = state == QMediaPlayer.PlayingState
-        self.play_btn.setText("Pause" if playing else "Play")
+        self.play_btn.setIcon(icons.icon("pause" if playing else "play", theme.ARC_BLACK, 26))
         if self._has_audio_slave:
             if playing and self._slave_audio.playbackState() != QMediaPlayer.PlayingState:
                 self._slave_audio.play()
@@ -621,7 +840,8 @@ class ArcPlayerDialog(QDialog):
                 self._slave_audio.play()
         elif status == QMediaPlayer.EndOfMedia:
             self.status_badge.setText("Ended")
-            self.play_btn.setText("Play")
+            self.play_btn.setIcon(icons.icon("play", theme.ARC_BLACK, 26))
+            self._wake_hud()
 
     def _on_player_error(self, _error, error_string: str) -> None:
         active = self._active_track()
@@ -669,6 +889,7 @@ class ArcPlayerDialog(QDialog):
 
     def _on_scrub_start(self) -> None:
         self._user_scrubbing = True
+        self._hud_timer.stop()
 
     def _on_scrub_moved(self, pos: int) -> None:
         self.pos_label.setText(_format_ms(pos))
@@ -679,6 +900,7 @@ class ArcPlayerDialog(QDialog):
         self._player.setPosition(pos)
         if self._has_audio_slave:
             self._slave_audio.setPosition(pos)
+        self._wake_hud()
 
     def _on_volume_changed(self, value: int) -> None:
         vol = max(0.0, min(1.0, value / 100.0))
@@ -687,13 +909,14 @@ class ArcPlayerDialog(QDialog):
         if value > 0 and self._audio_output.isMuted():
             self._audio_output.setMuted(False)
             self._slave_audio_output.setMuted(False)
-            self.mute_btn.setText("Vol")
+            self.mute_btn.setIcon(icons.icon("volume", theme.ARC_WHITE, 16))
+        self._wake_hud()
 
     def _toggle_mute(self) -> None:
         muted = not self._audio_output.isMuted()
         self._audio_output.setMuted(muted)
         self._slave_audio_output.setMuted(muted)
-        self.mute_btn.setText("Muted" if muted else "Vol")
+        self.mute_btn.setIcon(icons.icon("mute" if muted else "volume", theme.ARC_WHITE, 16))
 
     def _on_speed_changed(self, text: str) -> None:
         try:
@@ -774,21 +997,83 @@ class ArcPlayerDialog(QDialog):
             self.target["headers"] = data.get("stream_headers") or data.get("headers")
         self._load_active_source()
 
-    def _toggle_aspect(self) -> None:
-        if self.video_widget.aspectRatioMode() == Qt.KeepAspectRatio:
+    def _set_aspect_mode(self, mode: str) -> None:
+        if mode == "Crop":
             self.video_widget.setAspectRatioMode(Qt.KeepAspectRatioByExpanding)
-            self.aspect_btn.setText("Crop")
         else:
             self.video_widget.setAspectRatioMode(Qt.KeepAspectRatio)
-            self.aspect_btn.setText("Fit")
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
             self.showNormal()
-            self.fullscreen_btn.setText("Fullscreen")
+            self.fullscreen_btn.setToolTip("Fullscreen (F)")
         else:
             self.showFullScreen()
-            self.fullscreen_btn.setText("Exit Fullscreen")
+            self.fullscreen_btn.setToolTip("Exit Fullscreen (F)")
+        self._wake_hud()
+
+    def _toggle_lock(self) -> None:
+        self._locked = not self._locked
+        if self._locked:
+            self._settings_open = False
+            self._settings_sheet.setVisible(False)
+            self._hud_timer.stop()
+            self._set_hud_visible(False)
+            self._unlock_pill.setVisible(True)
+            self._unlock_timer.start()
+        else:
+            self._unlock_timer.stop()
+            self._unlock_pill.setVisible(False)
+            self.lock_btn.setIcon(icons.icon("lock", theme.ARC_WHITE, 17))
+            self._set_hud_visible(True)
+            self._hud_timer.start()
+        self._layout_overlays()
+
+    def _toggle_settings_sheet(self) -> None:
+        if self._locked:
+            return
+        self._settings_open = not self._settings_open
+        self._settings_sheet.setVisible(self._settings_open)
+        if self._settings_open:
+            self._hud_timer.stop()
+            self._set_hud_visible(True)
+        else:
+            self._hud_timer.start()
+        self._layout_overlays()
+
+    def _close_settings_sheet(self) -> None:
+        if self._settings_open:
+            self._settings_open = False
+            self._settings_sheet.setVisible(False)
+            self._hud_timer.start()
+            self._layout_overlays()
+
+    def _set_hud_visible(self, visible: bool) -> None:
+        self._hud_visible = visible
+        show = visible and not self._locked
+        self._top_hud.setVisible(show)
+        self._center_hud.setVisible(show and not self._settings_open)
+        self._bottom_hud.setVisible(show)
+        if show:
+            self._layout_overlays()
+        if self.sub_overlay.isVisible():
+            self._reposition_subtitle_overlay()
+
+    def _wake_hud(self) -> None:
+        if self._locked:
+            self._unlock_pill.setVisible(True)
+            self._layout_overlays()
+            self._unlock_timer.start()
+            return
+        if not self._hud_visible:
+            self._set_hud_visible(True)
+        if not self._user_scrubbing and not self._settings_open:
+            self._hud_timer.start()
+
+    def _on_hud_timeout(self) -> None:
+        if self._closing or self._user_scrubbing or self._settings_open or self._locked:
+            return
+        self._set_hud_visible(False)
 
     def _retry_playback(self) -> None:
         self._using_fallback = False
@@ -800,44 +1085,38 @@ class ArcPlayerDialog(QDialog):
         self.status_badge.setText("Error")
 
     # -------------------------------------------------------- subtitles
-    def _populate_sub_combo(self, select_label: str = "") -> None:
-        self.sub_combo.blockSignals(True)
-        self.sub_combo.clear()
-        self.sub_combo.addItem("CC: Off", "")
-        target_idx = 0
-        for opt in self._subtitle_options:
-            lbl = opt["label"]
-            self.sub_combo.addItem(f"CC: {lbl}", opt["url"])
-            if select_label and (
-                lbl.lower() == select_label.lower()
-                or opt["lang"].lower() == select_label.lower()
-            ):
-                target_idx = self.sub_combo.count() - 1
-        self.sub_combo.addItem("Load .srt/.vtt...", "__pick_file__")
-        self.sub_combo.setCurrentIndex(target_idx)
-        self.sub_combo.blockSignals(False)
+    def _populate_sub_chips(self, select_label: str = "") -> None:
+        items = ["Off", *[opt["label"] for opt in self._subtitle_options], "Load .srt/.vtt"]
+        chosen = "Off"
+        if select_label:
+            for opt in self._subtitle_options:
+                if (
+                    opt["label"].lower() == select_label.lower()
+                    or opt["lang"].lower() == select_label.lower()
+                ):
+                    chosen = opt["label"]
+                    break
+        self._selected_sub_chip = chosen
+        self.sub_chips.set_items(items, chosen)
 
     def _activate_subtitle_by_key(self, key: str) -> None:
-        for idx, opt in enumerate(self._subtitle_options, start=1):
+        for opt in self._subtitle_options:
             if opt["label"].lower() == key.lower() or opt["lang"].lower() == key.lower():
-                self.sub_combo.blockSignals(True)
-                self.sub_combo.setCurrentIndex(idx)
-                self.sub_combo.blockSignals(False)
+                self._selected_sub_chip = opt["label"]
+                self.sub_chips.set_current(opt["label"])
                 self._load_subtitle_source(opt["url"], opt["label"])
                 return
 
-    def _on_sub_index_changed(self, index: int) -> None:
-        if index < 0:
-            return
-        data = str(self.sub_combo.itemData(index) or "")
-        if not data:
+    def _on_sub_chip_selected(self, label: str) -> None:
+        if label == "Off":
+            self._selected_sub_chip = "Off"
             self._sub_generation += 1
             self._sub_cues = []
             self._sub_starts = []
             self._last_cue_text = ""
             self.sub_overlay.setVisible(False)
             return
-        if data == "__pick_file__":
+        if label == "Load .srt/.vtt":
             path, _ = QFileDialog.getOpenFileName(
                 self, "Load Subtitle File", "", "Subtitle Files (*.srt *.vtt);;All Files (*)"
             )
@@ -846,15 +1125,16 @@ class ArcPlayerDialog(QDialog):
                 self._subtitle_options.append(
                     {"lang": "local", "label": lbl, "url": path, "is_local": True}
                 )
-                self._populate_sub_combo(select_label=lbl)
+                self._populate_sub_chips(select_label=lbl)
                 self._load_subtitle_source(path, lbl)
             else:
-                self.sub_combo.blockSignals(True)
-                self.sub_combo.setCurrentIndex(0)
-                self.sub_combo.blockSignals(False)
+                self.sub_chips.set_current(self._selected_sub_chip)
             return
-        lbl = self.sub_combo.itemText(index).removeprefix("CC: ").strip()
-        self._load_subtitle_source(data, lbl)
+        for opt in self._subtitle_options:
+            if opt["label"] == label:
+                self._selected_sub_chip = label
+                self._load_subtitle_source(opt["url"], opt["label"])
+                return
 
     def _load_subtitle_source(self, source_url: str, label: str) -> None:
         self._sub_generation += 1
@@ -937,22 +1217,90 @@ class ArcPlayerDialog(QDialog):
         w = min(max_w, self.sub_overlay.sizeHint().width() + 8)
         h = self.sub_overlay.sizeHint().height()
         x = max(12, (vp.width() - w) // 2)
-        y = max(12, vp.height() - h - 22)
+        bottom_pad = (self._bottom_hud.height() + 26) if (self._hud_visible and not self._locked) else 24
+        y = max(68, vp.height() - h - bottom_pad)
         self.sub_overlay.setGeometry(x, y, w, h)
+
+    def _layout_overlays(self) -> None:
+        vp = getattr(self, "_viewport", None)
+        if vp is None:
+            return
+        w, h = vp.width(), vp.height()
+        if w <= 0 or h <= 0:
+            return
+
+        top_h = 64
+        self._top_hud.setGeometry(0, 0, w, top_h)
+
+        bh_h = max(54, self._bottom_hud.sizeHint().height())
+        self._bottom_hud.setGeometry(16, max(top_h + 8, h - bh_h - 14), max(280, w - 32), bh_h)
+
+        cw = self._center_hud.sizeHint().width()
+        ch = self._center_hud.sizeHint().height()
+        self._center_hud.setGeometry((w - cw) // 2, (h - ch) // 2, cw, ch)
+        self._center_hud.setVisible(self._hud_visible and not self._locked and not self._settings_open)
+
+        self._unlock_pill.adjustSize()
+        uw, uh = self._unlock_pill.width(), self._unlock_pill.height()
+        self._unlock_pill.setGeometry((w - uw) // 2, max(20, h - uh - 26), uw, uh)
+
+        if self._settings_open:
+            sw = min(430, max(280, w - 32))
+            sh = min(h - top_h - bh_h - 28, max(240, self._settings_sheet.sizeHint().height() + 40))
+            sx = max(16, w - sw - 16)
+            sy = max(top_h + 4, h - bh_h - sh - 22)
+            self._settings_sheet.setGeometry(sx, sy, sw, sh)
+
+        for overlay in (self._center_hud, self._top_hud, self._bottom_hud, self.sub_overlay, self._unlock_pill, self._settings_sheet):
+            overlay.raise_()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self)
+        self._layout_overlays()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self._layout_overlays()
         if self.sub_overlay.isVisible():
             self._reposition_subtitle_overlay()
 
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj in (self._viewport, self.video_widget, self._audio_banner):
+            etype = event.type()
+            if etype == QEvent.MouseMove:
+                pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.pos()
+                if (pos - self._last_mouse_pos).manhattanLength() >= 4:
+                    self._last_mouse_pos = pos
+                    if not self._locked and not self._settings_open:
+                        self._wake_hud()
+            elif etype == QEvent.MouseButtonPress:
+                if self._settings_open:
+                    self._close_settings_sheet()
+                elif self._locked:
+                    self._wake_hud()
+                else:
+                    self._set_hud_visible(not self._hud_visible)
+                    if self._hud_visible:
+                        self._hud_timer.start()
+        return super().eventFilter(obj, event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key_Escape and self.isFullScreen():
-            self._toggle_fullscreen()
+        if event.key() == Qt.Key_Escape:
+            if self._settings_open:
+                self._close_settings_sheet()
+                return
+            if self.isFullScreen():
+                self._toggle_fullscreen()
+                return
+            self.close()
             return
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
+        self._hud_timer.stop()
+        self._unlock_timer.stop()
         self._sync_timer.stop()
         self._stall_timer.stop()
         self._player.stop()
