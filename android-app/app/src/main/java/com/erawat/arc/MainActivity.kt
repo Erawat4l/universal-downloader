@@ -232,6 +232,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -247,7 +248,11 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.common.MimeTypes
@@ -6089,7 +6094,12 @@ private class YouTubeChunkedDataSource(
     }
 }
 
-private val VTT_INLINE_TAG_RE = Regex("""<\d{1,2}:\d{2}[^>]*>|</?c(?:\.[^>]*)?>|</?[biu]>|\{\\[^}]+\}""")
+private val VTT_INLINE_TAG_RE = Regex("""<\d{1,2}:\d{2}[^>]*>|</?(?:c|v|b|i|u|font|lang|ruby|rt)(?:\.[^>\s]*)?(?:\s+[^>]*)?>|\{\\[^}]+\}""")
+
+private fun isExternalArcSubtitleFormat(fmt: Format): Boolean {
+    val fid = fmt.id ?: return false
+    return fid == "arc_ext_sub" || fid.endsWith(":arc_ext_sub")
+}
 
 private fun formatNonOverlappingSubtitleText(cueGroup: CueGroup): String {
     val cleaned = cueGroup.cues.mapNotNull { cue ->
@@ -6103,13 +6113,25 @@ private fun formatNonOverlappingSubtitleText(cueGroup: CueGroup): String {
         stripped.takeIf { it.isNotEmpty() }
     }.distinct()
     if (cleaned.isEmpty()) return ""
-    if (cleaned.size == 1) return cleaned[0]
-    val collapsed = cleaned.filterIndexed { idx, candidate ->
-        cleaned.none { other ->
-            other != candidate && (other.contains(candidate) || (candidate.length < other.length && other.startsWith(candidate)))
-        } && cleaned.indexOf(candidate) == idx
+    val collapsed = if (cleaned.size == 1) {
+        cleaned
+    } else {
+        cleaned.filterIndexed { idx, candidate ->
+            cleaned.none { other ->
+                other != candidate && (other.contains(candidate) || (candidate.length < other.length && other.startsWith(candidate)))
+            } && cleaned.indexOf(candidate) == idx
+        }.ifEmpty { cleaned }
     }
-    return (if (collapsed.isNotEmpty()) collapsed else cleaned).joinToString("\n")
+    val dedupLines = linkedSetOf<String>()
+    for (block in collapsed) {
+        for (line in block.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty()) {
+                dedupLines.add(trimmed)
+            }
+        }
+    }
+    return dedupLines.joinToString("\n")
 }
 
 private suspend fun cacheExternalSubtitleFile(
@@ -6137,40 +6159,61 @@ private suspend fun cacheExternalSubtitleFile(
     val subDir = File(context.applicationContext.cacheDir, "arc_subs").apply { mkdirs() }
     val outFile = File(subDir, "${digest}.${ext}")
     if (outFile.exists() && outFile.length() > 16L) {
-        return@withContext sub.copy(url = Uri.fromFile(outFile).toString(), ext = ext)
+        val existingOk = runCatching {
+            val preview = outFile.readText(Charsets.UTF_8)
+            ext !in listOf("srt", "vtt") || preview.contains("-->")
+        }.getOrDefault(false)
+        if (existingOk) {
+            return@withContext sub.copy(url = Uri.fromFile(outFile).toString(), ext = ext)
+        }
+        runCatching { outFile.delete() }
     }
-    runCatching {
-        val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 12_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-            setRequestProperty("Accept", "*/*")
-            setRequestProperty("Accept-Encoding", "identity")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                Log.w("ArcPlayer", "Subtitle fetch HTTP $code for ${sub.label}")
-                return@withContext null
+    for (attempt in 0..1) {
+        val fetched = runCatching {
+            val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Encoding", "identity")
             }
-            var body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                .trimStart('\uFEFF').trim()
-            if (body.length < 8 || body.startsWith("<html", ignoreCase = true) || body.startsWith("<!doctype", ignoreCase = true)) {
-                Log.w("ArcPlayer", "Subtitle response not subtitle text for ${sub.label}")
-                return@withContext null
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    Log.w("ArcPlayer", "Subtitle fetch HTTP $code for ${sub.label} (attempt=${attempt + 1})")
+                    return@runCatching null
+                }
+                var body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    .trimStart('\uFEFF').trim()
+                if (body.length < 8 || body.startsWith("<html", ignoreCase = true) || body.startsWith("<!doctype", ignoreCase = true)) {
+                    Log.w("ArcPlayer", "Subtitle response not subtitle text for ${sub.label}")
+                    return@runCatching null
+                }
+                if (ext in listOf("srt", "vtt") && !body.contains("-->")) {
+                    Log.w("ArcPlayer", "Subtitle response has no cue timings for ${sub.label}")
+                    return@runCatching null
+                }
+                if (ext == "vtt" && !body.startsWith("WEBVTT", ignoreCase = true)) {
+                    body = "WEBVTT\n\n$body"
+                }
+                val tmpFile = File(subDir, "${digest}.${ext}.${System.nanoTime()}.tmp")
+                tmpFile.writeText(body, Charsets.UTF_8)
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                sub.copy(url = Uri.fromFile(outFile).toString(), ext = ext)
+            } finally {
+                conn.disconnect()
             }
-            if (ext == "vtt" && !body.startsWith("WEBVTT", ignoreCase = true)) {
-                body = "WEBVTT\n\n$body"
-            }
-            outFile.writeText(body, Charsets.UTF_8)
-            sub.copy(url = Uri.fromFile(outFile).toString(), ext = ext)
-        } finally {
-            conn.disconnect()
-        }
-    }.onFailure { err ->
-        Log.w("ArcPlayer", "Subtitle fetch error for ${sub.label}: ${err.message}")
-    }.getOrNull()
+        }.onFailure { err ->
+            Log.w("ArcPlayer", "Subtitle fetch error for ${sub.label} (attempt=${attempt + 1}): ${err.message}")
+        }.getOrNull()
+        if (fetched != null) return@withContext fetched
+        if (attempt == 0) delay(250L)
+    }
+    null
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -6228,6 +6271,7 @@ private fun ArcPlayerScreen(
     }
     var subtitleTextSizeSp by remember { mutableFloatStateOf(18f) }
     var activeSubtitleText by remember(streamTarget) { mutableStateOf("") }
+    var textTrackSignature by remember(streamTarget) { mutableStateOf("") }
 
     val selectableQualities = remember(currentTarget) {
         val raw = currentTarget.availableQualities
@@ -6527,11 +6571,14 @@ private fun ArcPlayerScreen(
     var resolvedSubSourceUrl by remember(streamTarget) { mutableStateOf("") }
 
     LaunchedEffect(currentTarget.subtitleTracks) {
-        for (track in currentTarget.subtitleTracks.take(4)) {
-            if (track.url.startsWith("http://", ignoreCase = true) ||
-                track.url.startsWith("https://", ignoreCase = true)
-            ) {
-                launch(Dispatchers.IO) {
+        delay(300L)
+        val activeUrl = latestActiveSubChoice?.url
+        withContext(Dispatchers.IO) {
+            for (track in currentTarget.subtitleTracks.take(4)) {
+                if (track.url != activeUrl &&
+                    (track.url.startsWith("http://", ignoreCase = true) ||
+                        track.url.startsWith("https://", ignoreCase = true))
+                ) {
                     runCatching { cacheExternalSubtitleFile(context, track) }
                 }
             }
@@ -6589,10 +6636,37 @@ private fun ArcPlayerScreen(
             .build()
     }
 
+    fun buildExternalSubtitleMediaSource(sub: SubtitleChoice): MediaSource? {
+        val subUri = toPlayerMediaUri(sub.url)
+        if (subUri.scheme.equals("file", ignoreCase = true)) {
+            val fPath = subUri.path ?: return null
+            val f = File(fPath)
+            if (!f.exists() || !f.canRead() || f.length() <= 8L) return null
+        }
+        val effMime = subtitleMimeForUrlOrExt(sub.url, sub.ext, sub.mime)
+        val subFormat = Format.Builder()
+            .setSampleMimeType(effMime)
+            .setLanguage(sub.lang.ifBlank { "en" })
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .setLabel(sub.label.ifBlank { "Subtitle" })
+            .setId("arc_ext_sub")
+            .build()
+        val parserFactory = DefaultSubtitleParserFactory()
+        if (parserFactory.supportsFormat(subFormat)) {
+            val subExtractors = ExtractorsFactory {
+                arrayOf(SubtitleExtractor(parserFactory.create(subFormat), subFormat))
+            }
+            return ProgressiveMediaSource.Factory(subHttpDataSourceFactory, subExtractors)
+                .createMediaSource(MediaItem.fromUri(subUri))
+        }
+        return SingleSampleMediaSource.Factory(subHttpDataSourceFactory)
+            .createMediaSource(buildSubtitleConfig(sub), C.TIME_UNSET)
+    }
+
     fun buildMediaSource(rawUrl: String, preferDirectExtractor: Boolean, externalSub: SubtitleChoice? = null): MediaSource {
         val uri = toPlayerMediaUri(rawUrl)
         val itemBuilder = MediaItem.Builder().setUri(uri)
-        if (externalSub != null) {
+        if (externalSub != null && !preferDirectExtractor) {
             itemBuilder.setSubtitleConfigurations(listOf(buildSubtitleConfig(externalSub)))
         }
         val item = itemBuilder.build()
@@ -6600,11 +6674,11 @@ private fun ArcPlayerScreen(
             rawUrl.contains("manifest/hls_playlist", ignoreCase = true) ||
             rawUrl.contains("hls_playlist", ignoreCase = true)
         return when {
-            isHls -> HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
-            externalSub != null -> DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(dataSourceFactory)
-                .experimentalParseSubtitlesDuringExtraction(true)
-                .createMediaSource(item)
+            isHls -> {
+                val hlsSource = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+                val extSubSource = externalSub?.let { buildExternalSubtitleMediaSource(it) }
+                if (extSubSource != null) MergingMediaSource(hlsSource, extSubSource) else hlsSource
+            }
             preferDirectExtractor -> ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
             else -> DefaultMediaSourceFactory(context)
                 .setDataSourceFactory(dataSourceFactory)
@@ -6620,6 +6694,7 @@ private fun ArcPlayerScreen(
                 var selectedAudio = false
                 val summaryParts = mutableListOf<String>()
                 val detectedEmbeddedSubs = mutableListOf<SubtitleChoice>()
+                val textSigParts = mutableListOf<String>()
                 for ((gIdx, group) in tracks.groups.withIndex()) {
                     val kind = when (group.type) {
                         C.TRACK_TYPE_VIDEO -> "video"
@@ -6632,7 +6707,10 @@ private fun ArcPlayerScreen(
                     for (idx in 0 until group.length) {
                         val fmt = group.getTrackFormat(idx)
                         summaryParts.add("$kind[sel=${group.isTrackSelected(idx)},sup=${group.isTrackSupported(idx)},mime=${fmt.sampleMimeType},codecs=${fmt.codecs},${fmt.width}x${fmt.height}]")
-                        if (group.type == C.TRACK_TYPE_TEXT && fmt.id != "arc_ext_sub") {
+                        if (group.type == C.TRACK_TYPE_TEXT) {
+                            textSigParts.add("$gIdx:$idx:${fmt.id.orEmpty()}:${fmt.language.orEmpty()}:${fmt.sampleMimeType.orEmpty()}")
+                        }
+                        if (group.type == C.TRACK_TYPE_TEXT && !isExternalArcSubtitleFormat(fmt)) {
                             val rawLang = fmt.language.orEmpty().trim()
                             val rawLbl = fmt.label.orEmpty().trim()
                             val disp = rawLbl.ifBlank {
@@ -6660,6 +6738,10 @@ private fun ArcPlayerScreen(
                 }
                 if (detectedEmbeddedSubs != embeddedSubtitleTracks) {
                     embeddedSubtitleTracks = detectedEmbeddedSubs
+                }
+                val newTextSig = textSigParts.joinToString("|")
+                if (newTextSig != textTrackSignature) {
+                    textTrackSignature = newTextSig
                 }
                 Log.i(
                     "ArcPlayer",
@@ -6771,7 +6853,7 @@ private fun ArcPlayerScreen(
         activeSubtitleText = ""
     }
 
-    LaunchedEffect(trackSelector, activeSubChoice, embeddedSubtitleTracks) {
+    LaunchedEffect(trackSelector, activeSubChoice, embeddedSubtitleTracks, textTrackSignature) {
         val builder = trackSelector.buildUponParameters()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
         val sub = activeSubChoice
@@ -6789,12 +6871,12 @@ private fun ArcPlayerScreen(
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             val extGroup = exoPlayer.currentTracks.groups.firstOrNull { grp ->
                 grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { idx ->
-                    grp.getTrackFormat(idx).id == "arc_ext_sub"
+                    isExternalArcSubtitleFormat(grp.getTrackFormat(idx))
                 }
             }
             if (extGroup != null) {
                 val extIdx = (0 until extGroup.length).firstOrNull { idx ->
-                    extGroup.getTrackFormat(idx).id == "arc_ext_sub"
+                    isExternalArcSubtitleFormat(extGroup.getTrackFormat(idx))
                 } ?: 0
                 builder.setOverrideForType(TrackSelectionOverride(extGroup.mediaTrackGroup, extIdx))
             } else {
@@ -6827,13 +6909,18 @@ private fun ArcPlayerScreen(
         val source = runCatching {
             val extSub = if (!currentTarget.isAudioOnlyStream) cachedExternalSub else null
             if (hasSplitTracks) {
-                val videoSource = buildMediaSource(activeTrack.videoUrl, preferDirectExtractor = true, externalSub = extSub)
+                val videoSource = buildMediaSource(activeTrack.videoUrl, preferDirectExtractor = true)
                 val audioSource = buildMediaSource(activeTrack.audioUrl, preferDirectExtractor = true)
+                val extSubSource = extSub?.let { buildExternalSubtitleMediaSource(it) }
                 Log.i(
                     "ArcPlayer",
-                    "Preparing MergingMediaSource -> video=[${activeTrack.videoFormat}] audio=[${activeTrack.audioFormat}] sub=[${extSub?.label ?: "none"}]"
+                    "Preparing MergingMediaSource -> video=[${activeTrack.videoFormat}] audio=[${activeTrack.audioFormat}] sub=[${if (extSubSource != null) (extSub?.label ?: "sub") else "none"}]"
                 )
-                MergingMediaSource(videoSource, audioSource)
+                if (extSubSource != null) {
+                    MergingMediaSource(videoSource, audioSource, extSubSource)
+                } else {
+                    MergingMediaSource(videoSource, audioSource)
+                }
             } else {
                 val singleUrl = if (usingFallback) effFallbackUrl.ifBlank { primaryUrl } else primaryUrl
                 if (singleUrl.isBlank()) {
@@ -6861,6 +6948,7 @@ private fun ArcPlayerScreen(
         if (source != null) {
             runCatching {
                 playerErrorText = null
+                activeSubtitleText = ""
                 playbackState = Player.STATE_BUFFERING
                 val startPos = resumeSeekMs
                 resumeSeekMs = 0L
