@@ -58,8 +58,23 @@ def _patch_ytdlp_muxer():
         from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegMergerPP
         from yt_dlp.utils import prepend_extension
 
+        def _get_basename(self):
+            return getattr(self, '_native_basename', None) or 'ffmpeg'
+
+        def _set_basename(self, val):
+            self._native_basename = val
+
+        def _get_probe_basename(self):
+            return getattr(self, '_native_probe_basename', None) or 'ffprobe'
+
+        def _set_probe_basename(self, val):
+            self._native_probe_basename = val
+
         FFmpegPostProcessor.available = property(lambda self: True)
-        FFmpegPostProcessor.basename = property(lambda self: 'ffmpeg')
+        FFmpegPostProcessor.basename = property(_get_basename, _set_basename)
+        FFmpegPostProcessor.probe_basename = property(_get_probe_basename, _set_probe_basename)
+        if not hasattr(FFmpegPostProcessor, '_features'):
+            FFmpegPostProcessor._features = {}
 
         orig_determine = FFmpegPostProcessor._determine_executables
         def custom_determine(self):
@@ -106,6 +121,24 @@ def _patch_ytdlp_muxer():
 
                 v_file = video_files[0] if video_files else None
                 if v_file and audio_files:
+                    v_ext = os.path.splitext(v_file)[1].lower()
+                    a_exts = [os.path.splitext(a)[1].lower() for a in audio_files]
+                    all_webm_audio = all(ae in ('.webm', '.opus', '.ogg') for ae in a_exts)
+                    if v_ext == '.webm' and all_webm_audio and not target_out.lower().endswith('.webm'):
+                        target_out = os.path.splitext(target_out)[0] + '.webm'
+                        info['filepath'] = target_out
+                        info['ext'] = 'webm'
+                        for rd in (info.get('requested_downloads') or []):
+                            if isinstance(rd, dict) and rd.get('filepath'):
+                                rd['filepath'] = target_out
+                    elif v_ext == '.mp4' and any(ae in ('.m4a', '.aac', '.mp4') for ae in a_exts) and not target_out.lower().endswith('.mp4'):
+                        target_out = os.path.splitext(target_out)[0] + '.mp4'
+                        info['filepath'] = target_out
+                        info['ext'] = 'mp4'
+                        for rd in (info.get('requested_downloads') or []):
+                            if isinstance(rd, dict) and rd.get('filepath'):
+                                rd['filepath'] = target_out
+
                     temp_out = prepend_extension(target_out, 'muxed')
                     if os.path.exists(temp_out):
                         try: os.remove(temp_out)
@@ -2361,18 +2394,46 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
     is_playlist_req = (not batch_info) and ("/playlist" in url or "list=PL" in url or "list=OLAK5uy" in url or "list=UU" in url or "list=FL" in url or "list=RD" in url or "list=RDM" in url)
     is_playlist = is_playlist_req
 
-    q_text = str(quality_arg or "").lower()
+    q_text = str(quality_arg or "").lower().strip()
     q_match = re.search(r"(4320|2160|1440|1080|720|480|360|240|144)\s*p?", q_text)
-    cap = int(q_match.group(1)) if q_match else 1080
-    q_tag = f"{cap}p"
+    if q_match:
+        cap = int(q_match.group(1))
+    elif re.search(r"\b8k\b", q_text):
+        cap = 4320
+    elif re.search(r"\b4k\b|uhd", q_text):
+        cap = 2160
+    elif re.search(r"\b2k\b|qhd", q_text):
+        cap = 1440
+    else:
+        # Uncapped for Best Available / Best / Ask / unknown labels so 2K/4K/8K are never clamped to 1080p
+        cap = None
+    q_tag = f"{cap}p" if cap else ""
 
     if is_playlist_req:
         q_clean = str(quality_arg or "").lower().strip()
         is_audio_only = any(w in q_clean for w in ("audio", "mp3", "m4a", "bitrate"))
         if is_audio_only:
             format_spec = "bestaudio[ext=m4a]/bestaudio/best"
+        elif cap is None:
+            format_spec = (
+                "bestvideo[height>1080][ext=webm]+bestaudio[ext=webm]/"
+                "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+                "bestvideo[ext=webm]+bestaudio[ext=webm]/"
+                "bestvideo[ext=mp4][vcodec!*=av01]+bestaudio[ext=m4a]/best"
+            )
+        elif cap > 1080:
+            format_spec = (
+                f"bestvideo[height<={cap}][height>1080][ext=webm]+bestaudio[ext=webm]/"
+                f"bestvideo[height<={cap}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={cap}][ext=webm]+bestaudio[ext=webm]/"
+                f"best[height<={cap}]/best"
+            )
         else:
-            format_spec = f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]/best[height<={cap}][ext=mp4]/best[height<={cap}]/best"
+            format_spec = (
+                f"bestvideo[height<={cap}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={cap}][ext=webm]+bestaudio[ext=webm]/"
+                f"best[height<={cap}][ext=mp4]/best[height<={cap}]/best"
+            )
     else:
         try:
             format_spec, is_audio_only = prompt_video_quality(url, quality_arg=quality_arg, cookie=cookie)
@@ -2559,13 +2620,14 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
             else:
                 render_download_progress(99.0, "Mixing media", "Muxing", "--", job_id=jid, downloaded_str="Mixing media", status_override="Muxing")
 
+    tag_suffix = f"[{q_tag}]" if q_tag else ""
     stage_dir = None
     if is_playlist:
         p_title = clean_filename(out_name or 'YouTube Playlist')
         playlist_dir = os.path.join(out_dir, p_title)
         os.makedirs(playlist_dir, exist_ok=True)
         out_dir = playlist_dir
-        outtmpl_pattern = os.path.join(out_dir, f'%(title)s[{q_tag}].%(ext)s')
+        outtmpl_pattern = os.path.join(out_dir, f'%(title)s{tag_suffix}.%(ext)s')
     else:
         stage_dir = os.path.join(out_dir, f".arc_stage_{jid}")
         os.makedirs(stage_dir, exist_ok=True)
@@ -2574,32 +2636,112 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
             clean_base = clean_filename(out_name, default_ext="", quality=q_tag)
             outtmpl_pattern = os.path.join(stage_dir, f"{clean_base}.%(ext)s")
         else:
-            outtmpl_pattern = os.path.join(stage_dir, f"%(title)s[{q_tag}].%(ext)s")
+            outtmpl_pattern = os.path.join(stage_dir, f"%(title)s{tag_suffix}.%(ext)s")
 
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
     clean_audio_lang = str(audio_lang or "").strip().lower()
-    if clean_audio_lang and clean_audio_lang not in ("default", "original", "none"):
-        audio_sel = f"bestaudio[language^={clean_audio_lang[:2]}][ext=m4a]/bestaudio[format_note*={clean_audio_lang}][ext=m4a]/bestaudio[language^={clean_audio_lang[:2]}]/bestaudio[format_note*={clean_audio_lang}]/bestaudio[ext=m4a]/bestaudio"
+    has_custom_lang = bool(clean_audio_lang and clean_audio_lang not in ("default", "original", "none"))
+    if has_custom_lang:
+        lang_prefix = clean_audio_lang[:2]
+        m4a_sel = (
+            f"bestaudio[language^={lang_prefix}][ext=m4a]/"
+            f"bestaudio[format_note*={clean_audio_lang}][ext=m4a]/"
+            f"bestaudio[ext=m4a]"
+        )
+        webm_audio_sel = (
+            f"bestaudio[language^={lang_prefix}][ext=webm]/"
+            f"bestaudio[format_note*={clean_audio_lang}][ext=webm]/"
+            f"bestaudio[ext=webm]"
+        )
+        audio_sel = (
+            f"bestaudio[language^={lang_prefix}][ext=m4a]/"
+            f"bestaudio[format_note*={clean_audio_lang}][ext=m4a]/"
+            f"bestaudio[language^={lang_prefix}]/"
+            f"bestaudio[format_note*={clean_audio_lang}]/"
+            f"bestaudio[ext=m4a]/bestaudio"
+        )
     else:
+        m4a_sel = "bestaudio[ext=m4a]"
+        webm_audio_sel = "bestaudio[ext=webm]"
         audio_sel = "bestaudio[ext=m4a]/bestaudio"
+
+    def _build_native_format_spec(res_cap, prefer_mp4_only=False, prefer_webm_only=False):
+        if prefer_mp4_only:
+            mp4_cap = f"[height<={res_cap}]" if res_cap else ""
+            return (
+                f"bestvideo{mp4_cap}[ext=mp4][vcodec^=avc1]+{m4a_sel}/"
+                f"bestvideo{mp4_cap}[ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+                f"bestvideo{mp4_cap}[ext=mp4]+{m4a_sel}/"
+                f"best{mp4_cap}[ext=mp4]/best"
+            )
+        if prefer_webm_only:
+            wb_cap = f"[height<={res_cap}]" if res_cap else ""
+            return (
+                f"bestvideo{wb_cap}[ext=webm]+{webm_audio_sel}/"
+                f"bestvideo[ext=webm]+{webm_audio_sel}/"
+                f"best"
+            )
+        if res_cap is None:
+            return (
+                f"bestvideo[height>1080][ext=webm]+{webm_audio_sel}/"
+                f"bestvideo[height>1080][ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+                f"bestvideo[height>1080][ext=mp4]+{m4a_sel}/"
+                f"bestvideo[ext=mp4][vcodec^=avc1]+{m4a_sel}/"
+                f"bestvideo[ext=webm]+{webm_audio_sel}/"
+                f"bestvideo[ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+                f"bestvideo[ext=mp4]+{m4a_sel}/"
+                f"best"
+            )
+        if res_cap <= 360 and not has_custom_lang:
+            return (
+                f"best[height<={res_cap}][vcodec^=avc][ext=mp4]/"
+                f"best[height<={res_cap}][ext=mp4]/"
+                f"best[height<={res_cap}]/"
+                f"bestvideo[height<={res_cap}][ext=mp4][vcodec^=avc1]+{m4a_sel}/"
+                f"best"
+            )
+        if res_cap > 1080:
+            return (
+                f"bestvideo[height<={res_cap}][height>1080][ext=webm]+{webm_audio_sel}/"
+                f"bestvideo[height<={res_cap}][height>1080][ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+                f"bestvideo[height<={res_cap}][height>1080][ext=mp4]+{m4a_sel}/"
+                f"bestvideo[height<={res_cap}][ext=mp4][vcodec^=avc1]+{m4a_sel}/"
+                f"bestvideo[height<={res_cap}][ext=webm]+{webm_audio_sel}/"
+                f"bestvideo[height<={res_cap}][ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+                f"bestvideo[height<={res_cap}][ext=mp4]+{m4a_sel}/"
+                f"best[height<={res_cap}]/best"
+            )
+        return (
+            f"bestvideo[height<={res_cap}][ext=mp4][vcodec^=avc1]+{m4a_sel}/"
+            f"bestvideo[height<={res_cap}][ext=webm]+{webm_audio_sel}/"
+            f"bestvideo[height<={res_cap}][ext=mp4][vcodec!*=av01]+{m4a_sel}/"
+            f"bestvideo[height<={res_cap}][ext=mp4]+{m4a_sel}/"
+            f"best[height<={res_cap}]/best"
+        )
 
     if is_audio_only:
         format_spec = f"{audio_sel}/bestaudio/best"
-    elif cap <= 360 and not (clean_audio_lang and clean_audio_lang not in ("default", "original", "none")):
-        format_spec = (
-            f"best[height<={cap}][vcodec^=avc][ext=mp4]/"
-            f"best[height<={cap}][ext=mp4]/"
-            f"best[height<={cap}]/"
-            f"bestvideo[height<={cap}][vcodec^=avc][ext=mp4]+{audio_sel}/"
-            f"best"
-        )
+    elif has_ffmpeg:
+        if cap is None:
+            format_spec = f"bestvideo+{audio_sel}/bestvideo+bestaudio/best"
+        elif cap <= 360 and not has_custom_lang:
+            format_spec = (
+                f"best[height<={cap}][vcodec^=avc][ext=mp4]/"
+                f"best[height<={cap}][ext=mp4]/"
+                f"best[height<={cap}]/"
+                f"bestvideo[height<={cap}][vcodec^=avc][ext=mp4]+{audio_sel}/"
+                f"best"
+            )
+        else:
+            format_spec = (
+                f"bestvideo[height<={cap}]+{audio_sel}/"
+                f"bestvideo[height<={cap}][ext=mp4]+{audio_sel}/"
+                f"best[height<={cap}]/"
+                f"bestvideo+{audio_sel}/"
+                f"best"
+            )
     else:
-        format_spec = (
-            f"bestvideo[height<={cap}]+{audio_sel}/"
-            f"bestvideo[height<={cap}][ext=mp4]+{audio_sel}/"
-            f"best[height<={cap}]/"
-            f"bestvideo+{audio_sel}/"
-            f"best"
-        )
+        format_spec = _build_native_format_spec(cap)
 
     print(f"> Direct YouTube download [{format_spec if isinstance(format_spec, str) else 'audio+video'}]...")
     clean_sub_lang = str(subtitle_lang or "").strip()
@@ -2628,10 +2770,14 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
         'retries': 20,
         'fragment_retries': 20,
         'http_chunk_size': 10485760,
-        'merge_output_format': 'mp4',
     }
+    if has_ffmpeg:
+        yt_opts_dict['merge_output_format'] = 'mp4'
     ydl_opts = get_ytdlp_opts(yt_opts_dict, cookie=cookie)
 
+    mux_fallback_stage = 0
+    fmt_fallback_stage = 0
+    client_fallback_stage = 0
     max_attempts = 5
     for attempt in range(1, max_attempts + 1):
         try:
@@ -2684,18 +2830,30 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
                         else:
                             raise RuntimeError(f"Downloaded media file not found on device: {filename}")
 
-                # Move from stage_dir to out_dir and ensure clean filename
+                # Move from stage_dir to out_dir and ensure clean filename using actual downloaded height
+                actual_q_tag = q_tag
+                try:
+                    rf_list = info.get('requested_formats') or [info]
+                    v_heights = [
+                        int(rf.get('height')) for rf in rf_list
+                        if isinstance(rf, dict) and rf.get('height') and str(rf.get('vcodec') or '') != 'none'
+                    ]
+                    if v_heights:
+                        actual_q_tag = f"{max(v_heights)}p"
+                except Exception:
+                    pass
+
                 pre_move_dir, pre_move_fn = os.path.split(filename) if filename else ("", "")
                 pre_move_stem = os.path.splitext(pre_move_fn)[0]
                 if stage_dir and filename and os.path.exists(filename) and os.path.isfile(filename):
                     cur_dir, cur_fn = os.path.split(filename)
-                    cleaned_fn = clean_filename(cur_fn, quality=q_tag if not is_audio_only else None)
+                    cleaned_fn = clean_filename(cur_fn, quality=actual_q_tag if not is_audio_only else None)
                     final_dest = os.path.join(out_dir, cleaned_fn)
                     safe_move(filename, final_dest)
                     filename = final_dest
                 elif filename and os.path.exists(filename) and os.path.isfile(filename):
                     cur_dir, cur_fn = os.path.split(filename)
-                    cleaned_fn = clean_filename(cur_fn, quality=q_tag if not is_audio_only else None)
+                    cleaned_fn = clean_filename(cur_fn, quality=actual_q_tag if not is_audio_only else None)
                     if cleaned_fn != cur_fn:
                         cleaned_path = os.path.join(cur_dir, cleaned_fn)
                         safe_move(filename, cleaned_path)
@@ -2755,10 +2913,9 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
                 wait_for_network()
                 continue
 
-            if "Conversion failed" in err_str or "Postprocessing" in err_str or "obu_forbidden_bit" in err_str or "Invalid data" in err_str:
+            if "Conversion failed" in err_str or "Postprocessing" in err_str or "Native muxer" in err_str or "obu_forbidden_bit" in err_str or "Invalid data" in err_str:
                 print("\n" + "!"*60)
-                print(" [WARN] Postprocessing failed: Video stream fragments were corrupted due to network disconnection.")
-                print(" > Cleaning corrupted partial fragments & retrying with network-resilient H.264 format...")
+                print(" [WARN] Postprocessing/muxing failed: Cleaning partial fragments & switching to compatible HD format...")
                 print("!"*60 + "\n")
                 clean_target_dir = stage_dir if (stage_dir and os.path.isdir(stage_dir)) else out_dir
                 for f in os.listdir(clean_target_dir):
@@ -2768,18 +2925,51 @@ def handle_youtube_or_video(url, target_dir=None, quality_arg=None, cookie=None,
                             print(f"  - Cleaned partial fragment: {f}")
                         except Exception:
                             pass
+                mux_fallback_stage += 1
+                if not is_audio_only and mux_fallback_stage == 1:
+                    # Try MP4 H.264/AVC + M4A first before ever falling back to progressive 360p
+                    ydl_opts['format'] = _build_native_format_spec(min(cap, 1080) if cap else 1080, prefer_mp4_only=True) if not has_ffmpeg else f"bestvideo[height<={cap or 2160}][ext=mp4]+{audio_sel}/best"
+                    continue
+                if not is_audio_only and mux_fallback_stage == 2 and not has_ffmpeg:
+                    ydl_opts['format'] = _build_native_format_spec(cap, prefer_webm_only=True)
+                    continue
                 ydl_opts['format'] = 'best[vcodec!=none][acodec!=none]/best/b'
                 continue
 
             if "Requested format is not available" in err_str:
+                fmt_fallback_stage += 1
+                if fmt_fallback_stage == 1:
+                    print("[WARN] Requested format not available on default client. Retrying high-res format on tv_embedded...")
+                    ydl_opts['extractor_args'] = {'youtube': {'player_client': ['tv_embedded']}}
+                    if has_ffmpeg:
+                        ydl_opts['format'] = f"bestvideo[height<={cap}]+bestaudio/bestvideo+bestaudio/best" if cap else "bestvideo+bestaudio/best"
+                    else:
+                        ydl_opts['format'] = _build_native_format_spec(cap)
+                    continue
+                if fmt_fallback_stage == 2:
+                    print("[WARN] Broadening container preference while keeping resolution...")
+                    ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web_creator']}}
+                    if not has_ffmpeg and not is_audio_only:
+                        ydl_opts['format'] = _build_native_format_spec(min(cap, 1080) if cap else None, prefer_mp4_only=True)
+                    else:
+                        ydl_opts['format'] = 'bestvideo+bestaudio/best'
+                    continue
                 if ydl_opts.get('format') != 'best[vcodec!=none][acodec!=none]/best/b':
-                    print("[WARN] Requested format not available. Falling back immediately to progressive stream...")
+                    print("[WARN] Requested format not available. Falling back to progressive stream...")
                     ydl_opts['format'] = 'best[vcodec!=none][acodec!=none]/best/b'
                     continue
 
             if '403' in err_str or 'Forbidden' in err_str or 'bot' in err_str.lower():
-                print("[WARN] Retrying with fallback player clients...")
-                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['tv_embedded', 'android', 'ios']}}
+                client_fallback_stage += 1
+                if client_fallback_stage == 1:
+                    print("[WARN] Retrying with tv_embedded client (preserving full resolution)...")
+                    ydl_opts['extractor_args'] = {'youtube': {'player_client': ['tv_embedded']}}
+                elif client_fallback_stage == 2:
+                    print("[WARN] Retrying with web_creator client (preserving full resolution)...")
+                    ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web_creator']}}
+                else:
+                    print("[WARN] Retrying with fallback player clients...")
+                    ydl_opts['extractor_args'] = {'youtube': {'player_client': ['tv_embedded', 'android', 'ios']}}
                 continue
 
             if attempt < max_attempts:
@@ -3657,8 +3847,12 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
                     sorted_q = sorted(valid_qualities.keys(), key=lambda q: q_order.get(q, 0), reverse=True)
                     chosen_q_key = None
                     if quality_arg:
+                        q_low = str(quality_arg).lower()
+                        q_num_m = re.search(r"(4320|2160|1440|1080|720|480|360|240|144)", q_low)
+                        q_num = q_num_m.group(1) if q_num_m else ""
                         for k in sorted_q:
-                            if quality_arg.lower() in k:
+                            kl = k.lower()
+                            if q_low in kl or kl in q_low or (q_num and q_num in kl):
                                 chosen_q_key = k
                                 break
                     if not chosen_q_key:

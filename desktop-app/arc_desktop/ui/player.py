@@ -419,9 +419,11 @@ class ArcPlayerDialog(QDialog):
         c_layout.setSpacing(22)
 
         self.rewind_btn = self._hud_icon_btn("rewind10", "Rewind 10s (Left)", size=48, icon_size=22)
+        self.rewind_btn.setFocusPolicy(Qt.NoFocus)
         self.rewind_btn.clicked.connect(lambda: (self._seek_relative(-10_000), self._wake_hud()))
 
         self.play_btn = QPushButton()
+        self.play_btn.setFocusPolicy(Qt.NoFocus)
         self.play_btn.setFixedSize(64, 64)
         self.play_btn.setCursor(Qt.PointingHandCursor)
         self.play_btn.setToolTip("Play / Pause (Space)")
@@ -440,6 +442,7 @@ class ArcPlayerDialog(QDialog):
         self.play_btn.clicked.connect(lambda: (self._toggle_play(), self._wake_hud()))
 
         self.fwd_btn = self._hud_icon_btn("forward10", "Forward 10s (Right)", size=48, icon_size=22)
+        self.fwd_btn.setFocusPolicy(Qt.NoFocus)
         self.fwd_btn.clicked.connect(lambda: (self._seek_relative(10_000), self._wake_hud()))
 
         c_layout.addWidget(self.rewind_btn)
@@ -499,6 +502,7 @@ class ArcPlayerDialog(QDialog):
             f" font-family: {theme.MONO_FAMILY}; font-size: 12px; font-weight: 500;"
         )
         self.seek_slider = QSlider(Qt.Horizontal)
+        self.seek_slider.setFocusPolicy(Qt.NoFocus)
         self.seek_slider.setRange(0, 0)
         self.seek_slider.setCursor(Qt.PointingHandCursor)
         self.seek_slider.setStyleSheet(slider_qss)
@@ -524,6 +528,7 @@ class ArcPlayerDialog(QDialog):
         self.mute_btn.clicked.connect(lambda: (self._toggle_mute(), self._wake_hud()))
 
         self.vol_slider = QSlider(Qt.Horizontal)
+        self.vol_slider.setFocusPolicy(Qt.NoFocus)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(100)
         self.vol_slider.setFixedWidth(84)
@@ -1286,7 +1291,21 @@ class ArcPlayerDialog(QDialog):
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key_Escape:
+        key = event.key()
+        if key == Qt.Key_Space:
+            if not event.isAutoRepeat():
+                self._toggle_play()
+                self._wake_hud()
+            return
+        if key == Qt.Key_Left:
+            self._seek_relative(-10_000)
+            self._wake_hud()
+            return
+        if key == Qt.Key_Right:
+            self._seek_relative(10_000)
+            self._wake_hud()
+            return
+        if key == Qt.Key_Escape:
             if self._settings_open:
                 self._close_settings_sheet()
                 return

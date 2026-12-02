@@ -133,58 +133,84 @@ object EmbeddedEngine {
             videoExtractor = MediaExtractor()
             videoExtractor.setDataSource(vFile.absolutePath)
 
-            val isWebm = outputPath.endsWith(".webm", ignoreCase = true) ||
-                         videoPath.endsWith(".webm", ignoreCase = true)
-            val outFormat = if (isWebm) {
+            var videoFormat: MediaFormat? = null
+            var videoSourceTrack = -1
+            var videoMime = ""
+            for (i in 0 until videoExtractor.trackCount) {
+                val format = videoExtractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    videoFormat = format
+                    videoSourceTrack = i
+                    videoMime = mime.lowercase()
+                    break
+                }
+            }
+            if (videoFormat == null || videoSourceTrack == -1) {
+                android.util.Log.e("EmbeddedEngine", "No video track found in: $videoPath")
+                return false
+            }
+
+            val pendingAudioTracks = mutableListOf<Triple<MediaExtractor, Int, MediaFormat>>()
+            for (aFile in validAudioFiles) {
+                val aExt = MediaExtractor()
+                try {
+                    aExt.setDataSource(aFile.absolutePath)
+                    var foundAudio = false
+                    for (i in 0 until aExt.trackCount) {
+                        val format = aExt.getTrackFormat(i)
+                        val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                        if (mime.startsWith("audio/")) {
+                            pendingAudioTracks.add(Triple(aExt, i, format))
+                            audioExtractors.add(aExt)
+                            foundAudio = true
+                            break
+                        }
+                    }
+                    if (!foundAudio) {
+                        try { aExt.release() } catch (_: Exception) {}
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("EmbeddedEngine", "Failed to read audio track from: ${aFile.absolutePath}", e)
+                    try { aExt.release() } catch (_: Exception) {}
+                }
+            }
+
+            if (pendingAudioTracks.isEmpty()) {
+                android.util.Log.e("EmbeddedEngine", "No audio tracks found in: $audioPaths")
+                return false
+            }
+
+            val audioMimes = pendingAudioTracks.map { (it.third.getString(MediaFormat.KEY_MIME) ?: "").lowercase() }
+            val hasMp4Audio = audioMimes.any { it.contains("mp4a") || it.contains("aac") || it.contains("ac3") || it.contains("ec3") }
+            val hasWebmAudio = audioMimes.any { it.contains("opus") || it.contains("vorbis") }
+            val isWebmVideo = videoMime.contains("vp8") || videoMime.contains("vp9")
+            val useWebm = (!hasMp4Audio && hasWebmAudio && (isWebmVideo || outputPath.endsWith(".webm", ignoreCase = true))) ||
+                (outputPath.endsWith(".webm", ignoreCase = true) && !hasMp4Audio && !videoMime.contains("avc") && !videoMime.contains("hevc"))
+
+            val outFormat = if (useWebm) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
             } else {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             }
             muxer = MediaMuxer(outputPath, outFormat)
 
-            var videoTrackIndex = -1
-            for (i in 0 until videoExtractor.trackCount) {
-                val format = videoExtractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("video/")) {
-                    videoExtractor.selectTrack(i)
-                    videoTrackIndex = muxer.addTrack(format)
-                    break
-                }
-            }
-            if (videoTrackIndex == -1) {
-                android.util.Log.e("EmbeddedEngine", "No video track found in: $videoPath")
+            val videoTrackIndex = try {
+                videoExtractor.selectTrack(videoSourceTrack)
+                muxer.addTrack(videoFormat)
+            } catch (te: Exception) {
+                android.util.Log.e("EmbeddedEngine", "Muxer rejected video track mime=$videoMime outWebm=$useWebm: $videoFormat", te)
                 return false
             }
 
             val audioTrackIndices = mutableListOf<Int>()
-            for (aFile in validAudioFiles) {
-                val aExt = MediaExtractor()
+            for ((aExt, aSourceIdx, aFormat) in pendingAudioTracks) {
                 try {
-                    aExt.setDataSource(aFile.absolutePath)
-                    var trackAdded = false
-                    for (i in 0 until aExt.trackCount) {
-                        val format = aExt.getTrackFormat(i)
-                        val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                        if (mime.startsWith("audio/")) {
-                            try {
-                                val tIdx = muxer.addTrack(format)
-                                aExt.selectTrack(i)
-                                audioTrackIndices.add(tIdx)
-                                audioExtractors.add(aExt)
-                                trackAdded = true
-                                break
-                            } catch (te: Exception) {
-                                android.util.Log.w("EmbeddedEngine", "Skip incompatible audio track format: $format", te)
-                            }
-                        }
-                    }
-                    if (!trackAdded) {
-                        try { aExt.release() } catch (_: Exception) {}
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.w("EmbeddedEngine", "Failed to add audio track from: ${aFile.absolutePath}", e)
-                    try { aExt.release() } catch (_: Exception) {}
+                    val tIdx = muxer.addTrack(aFormat)
+                    aExt.selectTrack(aSourceIdx)
+                    audioTrackIndices.add(tIdx)
+                } catch (te: Exception) {
+                    android.util.Log.w("EmbeddedEngine", "Skip incompatible audio track format (outWebm=$useWebm): $aFormat", te)
                 }
             }
 

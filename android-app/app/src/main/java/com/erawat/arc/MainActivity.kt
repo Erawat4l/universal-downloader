@@ -272,6 +272,14 @@ import android.app.Activity
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1235,14 +1243,12 @@ private fun ArcApp(
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
     var startupProgress by remember { mutableFloatStateOf(0.12f) }
     var homeDataReady by remember { mutableStateOf(false) }
-    var showRealHome by rememberSaveable { mutableStateOf(false) }
     var splashOverlayVisible by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         if (!splashOverlayVisible) {
             onOverlayFirstFrame()
             DownloadManager.init(context)
             homeDataReady = true
-            showRealHome = true
             startupProgress = 1.0f
             return@LaunchedEffect
         }
@@ -1270,22 +1276,6 @@ private fun ArcApp(
 
         homeDataReady = true
         startupProgress = 1.0f
-    }
-    LaunchedEffect(splashOverlayVisible, homeDataReady) {
-        if (!splashOverlayVisible && homeDataReady && !showRealHome) {
-            val noAnim = runCatching {
-                android.provider.Settings.Global.getFloat(
-                    context.contentResolver,
-                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                    1f,
-                ) == 0f
-            }.getOrDefault(false)
-            if (!noAnim) {
-                // Brief skeleton shimmer window after splash backdrop fade-in before 300ms crossfade.
-                delay(360L)
-            }
-            showRealHome = true
-        }
     }
     val jobs by DownloadManager.jobsState
     var cancelledJobIds by remember { mutableStateOf(setOf<String>()) }
@@ -3337,34 +3327,24 @@ private fun ArcApp(
                                         )
                                     },
                                 )
-                                else -> Crossfade(
-                                    targetState = showRealHome,
-                                    animationSpec = tween(durationMillis = 300),
-                                    label = "HomeSkeletonCrossfade",
-                                ) { showHome ->
-                                    if (!showHome) {
-                                        HomeSkeleton()
-                                    } else {
-                                        HomeScreen(
-                                            input = input,
-                                            onInput = { input = it },
-                                            onAnalyze = { analyze() },
-                                            onPaste = {
-                                                clipboard.getText()?.text?.let {
-                                                    input = it
-                                                    message("Pasted from clipboard.")
-                                                }
-                                            },
-                                            onPickTorrent = {
-                                                torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
-                                            },
-                                            onLibrary = { tabName = AppTab.LIBRARY.name },
-                                            jobs = jobs.filter { it.status == "Complete" },
-                                            onOpen = { openFile(it) },
-                                            onShare = { shareFile(it) },
-                                        )
-                                    }
-                                }
+                                else -> HomeScreen(
+                                    input = input,
+                                    onInput = { input = it },
+                                    onAnalyze = { analyze() },
+                                    onPaste = {
+                                        clipboard.getText()?.text?.let {
+                                            input = it
+                                            message("Pasted from clipboard.")
+                                        }
+                                    },
+                                    onPickTorrent = {
+                                        torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
+                                    },
+                                    onLibrary = { tabName = AppTab.LIBRARY.name },
+                                    jobs = jobs.filter { it.status == "Complete" },
+                                    onOpen = { openFile(it) },
+                                    onShare = { shareFile(it) },
+                                )
                             }
                         }
                     }
@@ -7055,10 +7035,103 @@ private fun ArcPlayerScreen(
         0f
     }
 
+    val playerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showControls, showSettingsSheet) {
+        if (!showSettingsSheet) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ArcBlack)
+            .focusRequester(playerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+                when (keyEvent.key) {
+                    Key.Spacebar, Key.MediaPlayPause, Key.K -> {
+                        if (keyEvent.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                        if (isControlsLocked) {
+                            showLockedHint = true
+                            return@onPreviewKeyEvent true
+                        }
+                        if (!showSettingsSheet) {
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                                showControls = true
+                            } else {
+                                if (playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
+                                exoPlayer.play()
+                            }
+                            interactionTick++
+                            return@onPreviewKeyEvent true
+                        }
+                        false
+                    }
+                    Key.MediaPlay -> {
+                        if (isControlsLocked) {
+                            showLockedHint = true
+                            return@onPreviewKeyEvent true
+                        }
+                        if (playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
+                        exoPlayer.play()
+                        interactionTick++
+                        true
+                    }
+                    Key.MediaPause -> {
+                        if (isControlsLocked) {
+                            showLockedHint = true
+                            return@onPreviewKeyEvent true
+                        }
+                        exoPlayer.pause()
+                        showControls = true
+                        interactionTick++
+                        true
+                    }
+                    Key.DirectionLeft, Key.J, Key.MediaRewind -> {
+                        if (isControlsLocked) {
+                            showLockedHint = true
+                            return@onPreviewKeyEvent true
+                        }
+                        if (!showSettingsSheet) {
+                            val nextPos = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                            exoPlayer.seekTo(nextPos)
+                            positionMs = nextPos
+                            doubleTapIsRight = false
+                            doubleTapCumulativeSec = if (doubleTapText != null && !doubleTapIsRight) doubleTapCumulativeSec + 10 else 10
+                            doubleTapText = "-${doubleTapCumulativeSec}s"
+                            doubleTapSeq++
+                            interactionTick++
+                            return@onPreviewKeyEvent true
+                        }
+                        false
+                    }
+                    Key.DirectionRight, Key.L, Key.MediaFastForward -> {
+                        if (isControlsLocked) {
+                            showLockedHint = true
+                            return@onPreviewKeyEvent true
+                        }
+                        if (!showSettingsSheet) {
+                            val cap = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                            val nextPos = (exoPlayer.currentPosition + 10_000L).coerceAtMost(cap)
+                            exoPlayer.seekTo(nextPos)
+                            positionMs = nextPos
+                            doubleTapIsRight = true
+                            doubleTapCumulativeSec = if (doubleTapText != null && doubleTapIsRight) doubleTapCumulativeSec + 10 else 10
+                            doubleTapText = "+${doubleTapCumulativeSec}s"
+                            doubleTapSeq++
+                            interactionTick++
+                            return@onPreviewKeyEvent true
+                        }
+                        false
+                    }
+                    else -> false
+                }
+            }
             .onSizeChanged { playerSize = it }
             .pointerInput(isControlsLocked, playerSize) {
                 detectTapGestures(

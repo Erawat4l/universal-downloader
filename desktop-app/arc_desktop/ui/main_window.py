@@ -183,7 +183,6 @@ class MainWindow(QMainWindow):
         self.splash_overlay.finished.connect(self._on_splash_finished)
         self.splash_overlay.setGeometry(self.rect())
         if self._defer_engine:
-            self.home_page.show_skeleton()
             self.splash_overlay.setVisible(True)
             self.splash_overlay.raise_()
             self.splash_overlay.set_progress(0.3)
@@ -226,11 +225,7 @@ class MainWindow(QMainWindow):
         self.splash_overlay.mark_ready()
 
     def _on_splash_finished(self) -> None:
-        if self._defer_engine:
-            # Allow HomeSkeleton's shimmer to run briefly after splash fade-in before 300ms crossfade.
-            QTimer.singleShot(360, self.home_page.finish_skeleton)
-        else:
-            self.home_page.finish_skeleton()
+        self.home_page.finish_skeleton()
         if self._startup_warning_pending:
             self._startup_warning_pending = False
             msg = getattr(self, "_startup_error_text", "") or "dl.py not found."
