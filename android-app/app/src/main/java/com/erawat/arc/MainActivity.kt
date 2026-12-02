@@ -191,6 +191,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -249,9 +250,9 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.BaseDataSource
@@ -263,7 +264,6 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import android.app.Activity
-import android.util.TypedValue
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -6089,6 +6089,29 @@ private class YouTubeChunkedDataSource(
     }
 }
 
+private val VTT_INLINE_TAG_RE = Regex("""<\d{1,2}:\d{2}[^>]*>|</?c(?:\.[^>]*)?>|</?[biu]>|\{\\[^}]+\}""")
+
+private fun formatNonOverlappingSubtitleText(cueGroup: CueGroup): String {
+    val cleaned = cueGroup.cues.mapNotNull { cue ->
+        val raw = cue.text?.toString().orEmpty()
+        if (raw.isBlank()) return@mapNotNull null
+        val stripped = VTT_INLINE_TAG_RE.replace(raw, "")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        stripped.takeIf { it.isNotEmpty() }
+    }.distinct()
+    if (cleaned.isEmpty()) return ""
+    if (cleaned.size == 1) return cleaned[0]
+    val collapsed = cleaned.filterIndexed { idx, candidate ->
+        cleaned.none { other ->
+            other != candidate && (other.contains(candidate) || (candidate.length < other.length && other.startsWith(candidate)))
+        } && cleaned.indexOf(candidate) == idx
+    }
+    return (if (collapsed.isNotEmpty()) collapsed else cleaned).joinToString("\n")
+}
+
 private suspend fun cacheExternalSubtitleFile(
     context: Context,
     sub: SubtitleChoice,
@@ -6204,6 +6227,7 @@ private fun ArcPlayerScreen(
         )
     }
     var subtitleTextSizeSp by remember { mutableFloatStateOf(18f) }
+    var activeSubtitleText by remember(streamTarget) { mutableStateOf("") }
 
     val selectableQualities = remember(currentTarget) {
         val raw = currentTarget.availableQualities
@@ -6494,6 +6518,7 @@ private fun ArcPlayerScreen(
             }
         }
     }
+    val latestActiveSubChoice by androidx.compose.runtime.rememberUpdatedState(activeSubChoice)
 
     val activeExternalSub = remember(activeSubChoice) {
         activeSubChoice?.takeIf { it.trackGroupIndex < 0 && it.url.isNotBlank() }
@@ -6674,6 +6699,14 @@ private fun ArcPlayerScreen(
                 }
             }
 
+            override fun onCues(cueGroup: CueGroup) {
+                activeSubtitleText = if (latestActiveSubChoice == null) {
+                    ""
+                } else {
+                    formatNonOverlappingSubtitleText(cueGroup)
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (isYouTubeStream && state == Player.STATE_IDLE && playWhenReadyState && playerErrorText == null) {
                     return
@@ -6734,11 +6767,16 @@ private fun ArcPlayerScreen(
         }
     }
 
+    LaunchedEffect(activeSubChoice?.url) {
+        activeSubtitleText = ""
+    }
+
     LaunchedEffect(trackSelector, activeSubChoice, embeddedSubtitleTracks) {
         val builder = trackSelector.buildUponParameters()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
         val sub = activeSubChoice
         if (sub == null) {
+            activeSubtitleText = ""
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             builder.setPreferredTextLanguage(null)
         } else if (sub.trackGroupIndex >= 0) {
@@ -6749,7 +6787,19 @@ private fun ArcPlayerScreen(
             }
         } else {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            builder.setPreferredTextLanguage(sub.lang.ifBlank { "en" })
+            val extGroup = exoPlayer.currentTracks.groups.firstOrNull { grp ->
+                grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { idx ->
+                    grp.getTrackFormat(idx).id == "arc_ext_sub"
+                }
+            }
+            if (extGroup != null) {
+                val extIdx = (0 until extGroup.length).firstOrNull { idx ->
+                    extGroup.getTrackFormat(idx).id == "arc_ext_sub"
+                } ?: 0
+                builder.setOverrideForType(TrackSelectionOverride(extGroup.mediaTrackGroup, extIdx))
+            } else {
+                builder.setPreferredTextLanguage(sub.lang.ifBlank { "en" })
+            }
         }
         trackSelector.parameters = builder.build()
     }
@@ -7077,19 +7127,8 @@ private fun ArcPlayerScreen(
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setKeepContentOnPlayerReset(true)
                     subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.argb(170, 0, 0, 0),
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                android.graphics.Color.argb(200, 0, 0, 0),
-                                null
-                            )
-                        )
-                        setApplyEmbeddedStyles(false)
-                        setApplyEmbeddedFontSizes(false)
-                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleTextSizeSp)
+                        setCues(emptyList())
+                        visibility = View.GONE
                     }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -7101,7 +7140,10 @@ private fun ArcPlayerScreen(
                 view.player = exoPlayer
                 view.useController = false
                 view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                view.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleTextSizeSp)
+                view.subtitleView?.let { sv ->
+                    sv.setCues(emptyList())
+                    if (sv.visibility != View.GONE) sv.visibility = View.GONE
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -7242,6 +7284,35 @@ private fun ArcPlayerScreen(
                         color = ArcWhite,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (activeSubChoice != null && activeSubtitleText.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 24.dp,
+                        end = 24.dp,
+                        bottom = if (showControls && !isControlsLocked) 94.dp else 26.dp,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = Color(0xB8050505),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = activeSubtitleText,
+                        color = ArcWhite,
+                        fontSize = subtitleTextSizeSp.sp,
+                        lineHeight = (subtitleTextSizeSp * 1.3f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
             }
