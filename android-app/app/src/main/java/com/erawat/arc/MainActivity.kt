@@ -36,11 +36,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URLEncoder
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -60,6 +62,7 @@ import androidx.compose.animation.fadeOut
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -848,8 +851,11 @@ private fun requestIgnoreBatteryOptimizations(context: Context) {
 class MainActivity : ComponentActivity() {
     private val incomingUrl = mutableStateOf<String?>(null)
     private val incomingLocalPlay = mutableStateOf<Pair<String, String>?>(null)
+    private val overlayReady = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !overlayReady.value }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIntent(intent)
@@ -860,6 +866,7 @@ class MainActivity : ComponentActivity() {
                     onSharedUrlConsumed = { incomingUrl.value = null },
                     localPlayRequest = incomingLocalPlay.value,
                     onLocalPlayConsumed = { incomingLocalPlay.value = null },
+                    onOverlayFirstFrame = { overlayReady.value = true },
                 )
             }
         }
@@ -1162,6 +1169,7 @@ private fun ArcApp(
     onSharedUrlConsumed: () -> Unit = {},
     localPlayRequest: Pair<String, String>? = null,
     onLocalPlayConsumed: () -> Unit = {},
+    onOverlayFirstFrame: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1217,8 +1225,39 @@ private fun ArcApp(
     var resolvedUrl by rememberSaveable { mutableStateOf("") }
     var target by remember { mutableStateOf(MediaTarget("", "", "", "", "")) }
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
+    var startupProgress by remember { mutableFloatStateOf(0.12f) }
+    var homeDataReady by remember { mutableStateOf(false) }
+    var splashOverlayVisible by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) {
+        if (!splashOverlayVisible) {
+            onOverlayFirstFrame()
+            DownloadManager.init(context)
+            homeDataReady = true
+            startupProgress = 1.0f
+            return@LaunchedEffect
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!com.chaquo.python.Python.isStarted()) {
+                    com.chaquo.python.Python.start(
+                        com.chaquo.python.android.AndroidPlatform(context.applicationContext)
+                    )
+                }
+            }
+        }
+        startupProgress = 0.4f
+
+        withContext(Dispatchers.IO) {
+            runCatching {
+                context.getSharedPreferences("arc_download_manager", Context.MODE_PRIVATE).all
+                preferences.all
+            }
+        }
         DownloadManager.init(context)
+        startupProgress = 0.7f
+
+        homeDataReady = true
+        startupProgress = 1.0f
     }
     val jobs by DownloadManager.jobsState
     var cancelledJobIds by remember { mutableStateOf(setOf<String>()) }
@@ -3270,24 +3309,34 @@ private fun ArcApp(
                                         )
                                     },
                                 )
-                                else -> HomeScreen(
-                                    input = input,
-                                    onInput = { input = it },
-                                    onAnalyze = { analyze() },
-                                    onPaste = {
-                                        clipboard.getText()?.text?.let {
-                                             input = it
-                                             message("Pasted from clipboard.")
-                                        }
-                                    },
-                                    onPickTorrent = {
-                                        torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
-                                    },
-                                    onLibrary = { tabName = AppTab.LIBRARY.name },
-                                    jobs = jobs.filter { it.status == "Complete" },
-                                    onOpen = { openFile(it) },
-                                    onShare = { shareFile(it) },
-                                )
+                                else -> Crossfade(
+                                    targetState = homeDataReady,
+                                    animationSpec = tween(durationMillis = 200),
+                                    label = "HomeSkeletonCrossfade",
+                                ) { isHomeReady ->
+                                    if (!isHomeReady) {
+                                        HomeSkeleton()
+                                    } else {
+                                        HomeScreen(
+                                            input = input,
+                                            onInput = { input = it },
+                                            onAnalyze = { analyze() },
+                                            onPaste = {
+                                                clipboard.getText()?.text?.let {
+                                                    input = it
+                                                    message("Pasted from clipboard.")
+                                                }
+                                            },
+                                            onPickTorrent = {
+                                                torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*"))
+                                            },
+                                            onLibrary = { tabName = AppTab.LIBRARY.name },
+                                            jobs = jobs.filter { it.status == "Complete" },
+                                            onOpen = { openFile(it) },
+                                            onShare = { shareFile(it) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -3576,7 +3625,7 @@ private fun ArcApp(
             }
 
             // Startup Permissions Onboarding Sequence (Notifications -> Storage & Files -> Battery Optimization)
-            when (onboardingStep) {
+            when (if (!splashOverlayVisible) onboardingStep else 0) {
                 1 -> OnboardingPermissionDialog(
                     title = "Enable Notifications",
                     body = "Enable notifications to know when downloads finish and track live progress.",
@@ -3682,6 +3731,14 @@ private fun ArcApp(
             streamTarget = inAppPlayerTarget!!,
             onSwitchTarget = { newTarget -> inAppPlayerTarget = newTarget },
             onClose = { inAppPlayerTarget = null }
+        )
+    }
+    if (splashOverlayVisible) {
+        ArcSplashOverlay(
+            progress = startupProgress,
+            isReady = homeDataReady,
+            onFirstFrameDrawn = onOverlayFirstFrame,
+            onFinished = { splashOverlayVisible = false },
         )
     }
     }
@@ -8419,7 +8476,12 @@ private fun StatusPill(text: String) {
 @Composable
 private fun BrandMark() {
     Surface(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(14.dp), color = ArcWhite) {
-        Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = ArcBlack) }
+        Image(
+            painter = painterResource(R.drawable.arc_logo_tile),
+            contentDescription = "ARC",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

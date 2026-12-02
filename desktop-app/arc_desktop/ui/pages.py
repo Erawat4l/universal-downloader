@@ -9,17 +9,19 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QSize, Signal
+from PySide6.QtGui import QPixmap
 
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QButtonGroup,
+    QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QButtonGroup,
 )
 
 from .. import theme
 from ..models import prioritize_audio_choices
 from . import icons
 from .dialogs import ChoiceListDialog
+from .splash import HomeSkeleton, asset_path
 from .widgets import (
     AsyncImage, ChipBar, EmptyState, JobCard, LibraryCard, SectionHeader,
     SettingRow, StatusPill, ThinkingCard, Toggle, card, label,
@@ -112,10 +114,18 @@ class HomePage(QWidget):
         brand_tile = QLabel()
         brand_tile.setFixedSize(44, 44)
         brand_tile.setAlignment(Qt.AlignCenter)
-        brand_tile.setPixmap(icons.pixmap("download", theme.ARC_BLACK, 22))
-        brand_tile.setStyleSheet(
-            f"background-color: {theme.ARC_WHITE}; border-radius: 14px;"
-        )
+        brand_logo_file = asset_path("arc-256.png") or asset_path("arc-512.png")
+        brand_pix = QPixmap(brand_logo_file) if brand_logo_file else QPixmap()
+        if not brand_pix.isNull():
+            brand_tile.setPixmap(
+                brand_pix.scaled(44, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            )
+            brand_tile.setStyleSheet("background: transparent; border: none;")
+        else:
+            brand_tile.setPixmap(icons.pixmap("download", theme.ARC_BLACK, 22))
+            brand_tile.setStyleSheet(
+                f"background-color: {theme.ARC_WHITE}; border-radius: 14px;"
+            )
         header_layout.addWidget(brand_tile)
         title_column = QVBoxLayout()
         title_column.setContentsMargins(0, 0, 0, 0)
@@ -207,6 +217,42 @@ class HomePage(QWidget):
         scroll.add_stretch()
         self._scroll = scroll
         self._recent_cards: list[LibraryCard] = []
+
+        self._skeleton = HomeSkeleton(self)
+        self._skeleton.setVisible(False)
+        self._skeleton_anim: Optional[QPropertyAnimation] = None
+
+    def show_skeleton(self) -> None:
+        self._skeleton.setGeometry(self.rect())
+        self._skeleton.setGraphicsEffect(None)
+        self._skeleton.setVisible(True)
+        self._skeleton.raise_()
+
+    def finish_skeleton(self) -> None:
+        if not self._skeleton.isVisible():
+            return
+        effect = QGraphicsOpacityEffect(self._skeleton)
+        self._skeleton.setGraphicsEffect(effect)
+        effect.setOpacity(1.0)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(200)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(self._hide_skeleton)
+        anim.start()
+        self._skeleton_anim = anim
+
+    def _hide_skeleton(self) -> None:
+        self._skeleton.stop()
+        self._skeleton.setVisible(False)
+        self._skeleton.setGraphicsEffect(None)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._skeleton.isVisible():
+            self._skeleton.setGeometry(self.rect())
+            self._skeleton.raise_()
 
     # ------------------------------------------------------------------ slots
     def set_input(self, text: str) -> None:

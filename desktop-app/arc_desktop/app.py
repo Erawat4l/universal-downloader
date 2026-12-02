@@ -38,6 +38,26 @@ def _qt_high_dpi() -> None:
     os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
 
 
+def _set_windows_app_user_model_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.erawat.arc")
+    except Exception:
+        pass
+
+
+def _close_pyinstaller_splash() -> None:
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="arc-desktop", description="Arc - Universal Downloader for Windows")
@@ -51,13 +71,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def build_window(args: argparse.Namespace, store: Optional[Store] = None):
+def build_window(args: argparse.Namespace, store: Optional[Store] = None, defer_engine: bool = False):
     """Create QApplication, load the engine and construct MainWindow.
 
     `store` may be supplied by the self-test so that exercising the UI never
     writes to the real settings file in %APPDATA%.
     """
     _qt_high_dpi()
+    _set_windows_app_user_model_id()
     from PySide6.QtGui import QFontDatabase, QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -69,7 +90,9 @@ def build_window(args: argparse.Namespace, store: Optional[Store] = None):
     application.setApplicationDisplayName("Arc \u2014 Universal Downloader")
     application.setOrganizationName("Erawat")
     application.setDesktopFileName("arc-desktop")
-    application.setWindowIcon(QIcon(_icon_path()))
+    icon_file = _icon_path()
+    if icon_file:
+        application.setWindowIcon(QIcon(icon_file))
     font_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent.parent)) / "assets" / "Roboto-Variable.ttf"
     if font_path.is_file():
         font_id = QFontDatabase.addApplicationFont(str(font_path))
@@ -84,8 +107,16 @@ def build_window(args: argparse.Namespace, store: Optional[Store] = None):
     if args.download_dir:
         store.set("download_path", args.download_dir, persist=False)
 
+    if defer_engine:
+        window = MainWindow(None, store, defer_engine=True)
+        if icon_file:
+            window.setWindowIcon(QIcon(icon_file))
+        return application, window
+
     bridge = EngineBridge(Path(args.engine) if args.engine else None)
-    window = MainWindow(bridge, store)
+    window = MainWindow(bridge, store, defer_engine=False)
+    if icon_file:
+        window.setWindowIcon(QIcon(icon_file))
     if not bridge.ready:
         QMessageBox.warning(window, "Engine unavailable", bridge.load_error or "dl.py not found.")
     return application, window
@@ -289,8 +320,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.selftest:
         return run_selftest(args)
     try:
-        application, window = build_window(args)
+        application, window = build_window(args, defer_engine=True)
     except EngineError as error:
+        _close_pyinstaller_splash()
         print(f"[Arc] {error}", file=sys.stderr)
         try:
             from PySide6.QtWidgets import QApplication, QMessageBox
@@ -305,6 +337,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             pass
         return 2
     window.show()
+    application.processEvents()
+    _close_pyinstaller_splash()
+    window.begin_async_startup(Path(args.engine) if args.engine else None)
     return application.exec()
 
 

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -42,6 +43,7 @@ from .pages import (
     SearchPage, SettingsPage, VIDEO_QUALITY_DEFAULTS, prioritize_audio_choices,
 )
 from .player import ArcPlayerDialog
+from .splash import SplashOverlay
 from .widgets import Toast, app_icon_path, apply_windows_dark_titlebar
 
 POLL_INTERVAL_MS = 400          # same cadence as the APK's LaunchedEffect(jobs)
@@ -55,6 +57,7 @@ class _WorkerSignals(QWidget):
     """Cross-thread bridge: engine callbacks arrive on worker threads."""
 
     done = Signal(dict, str, str)   # response, job_id, action label
+    engine_booted = Signal(object)  # initialized EngineBridge on startup thread
 
 
 def _nav_icon(name: str) -> QIcon:
@@ -129,10 +132,17 @@ class _NavRailButton(QPushButton):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, bridge: EngineBridge, store: Store) -> None:
+    def __init__(
+        self,
+        bridge: Optional[EngineBridge],
+        store: Store,
+        defer_engine: bool = False,
+    ) -> None:
         super().__init__()
         self.bridge = bridge
         self.store = store
+        self._defer_engine = bool(defer_engine)
+        self._startup_warning_pending = False
         self.setWindowTitle("Arc \u2014 Universal Downloader")
         icon_file = app_icon_path()
         if icon_file:
@@ -166,10 +176,69 @@ class MainWindow(QMainWindow):
 
         self.signals = _WorkerSignals(self)
         self.signals.done.connect(self._on_engine_result)
+        self.signals.engine_booted.connect(self._on_engine_booted)
 
         self._build_ui()
+        self.splash_overlay = SplashOverlay(self)
+        self.splash_overlay.finished.connect(self._on_splash_finished)
+        self.splash_overlay.setGeometry(self.rect())
+        if self._defer_engine:
+            self.home_page.show_skeleton()
+            self.splash_overlay.setVisible(True)
+            self.splash_overlay.raise_()
+            self.splash_overlay.set_progress(0.3)
+        else:
+            self.splash_overlay.finish_immediately()
+
         self._start_polling()
+        if not self._defer_engine:
+            self._refresh_library()
+
+    def begin_async_startup(self, engine_path: Optional[Path] = None) -> None:
+        """Load EngineBridge on a worker thread while keeping the SplashOverlay responsive."""
+        if not self._defer_engine:
+            return
+        self.splash_overlay.set_progress(0.3)
+
+        def _worker() -> None:
+            try:
+                loaded = EngineBridge(engine_path)
+            except Exception as exc:
+                loaded = exc
+            self.signals.engine_booted.emit(loaded)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_engine_booted(self, loaded: object) -> None:
+        if isinstance(loaded, Exception):
+            self._startup_warning_pending = True
+            self._startup_error_text = str(loaded)
+        else:
+            self.bridge = loaded  # type: ignore[assignment]
+            if self.bridge is not None:
+                self.settings_page.set_environment(self.bridge.environment())
+                if not self.bridge.ready:
+                    self._startup_warning_pending = True
+                    self._startup_error_text = self.bridge.load_error or "dl.py not found."
+        self.splash_overlay.set_progress(0.7)
         self._refresh_library()
+        self.home_page.finish_skeleton()
+        self.splash_overlay.set_progress(1.0)
+        self.splash_overlay.mark_ready()
+
+    def _on_splash_finished(self) -> None:
+        self.home_page.finish_skeleton()
+        if self._startup_warning_pending:
+            self._startup_warning_pending = False
+            msg = getattr(self, "_startup_error_text", "") or "dl.py not found."
+            QMessageBox.warning(self, "Engine unavailable", msg)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        overlay = getattr(self, "splash_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.setGeometry(self.rect())
+            overlay.raise_()
 
     # -------------------------------------------------------------- structure
     def _build_ui(self) -> None:
@@ -390,7 +459,8 @@ class MainWindow(QMainWindow):
         g_email = str(self.store.get("google_account_email", "") or "")
         g_cookies = str(self.store.get("google_cookies", "") or "")
         settings.set_google_account(g_email, bool(g_cookies.strip()))
-        settings.set_environment(self.bridge.environment())
+        if self.bridge is not None:
+            settings.set_environment(self.bridge.environment())
 
     # -------------------------------------------------------------- shortcuts
     def download_dir(self) -> str:
@@ -467,7 +537,8 @@ class MainWindow(QMainWindow):
             self._refresh_library()
         else:
             self._show_page(self.settings_page)
-            self.settings_page.set_environment(self.bridge.environment())
+            if self.bridge is not None:
+                self.settings_page.set_environment(self.bridge.environment())
 
     def _back_from_search(self) -> None:
         if self._active_search_job_id:
@@ -687,6 +758,9 @@ class MainWindow(QMainWindow):
     def _submit(self, payload: dict, action_label: str, job_id: Optional[str] = None) -> str:
         payload = dict(payload)
         payload.setdefault("job_id", job_id or str(uuid.uuid4()))
+        if self.bridge is None:
+            self.notify("Engine is still starting...")
+            return str(payload["job_id"])
         self.bridge.submit(payload,
                            lambda response, jid=payload["job_id"], lbl=action_label:
                            self.signals.done.emit(response, jid, lbl),
@@ -1795,7 +1869,7 @@ class MainWindow(QMainWindow):
 
     def _poll_progress(self) -> None:
         active = self._active_jobs()
-        if not active or self.bridge.dl is None:
+        if not active or self.bridge is None or self.bridge.dl is None:
             return
         try:
             snapshots = self.bridge.progress()
@@ -1890,7 +1964,11 @@ class MainWindow(QMainWindow):
             )
         for job_id, job in list(self.jobs.items()):
             if str(job.get("status")) in ("Downloading", "Paused", "Queued"):
-                self.bridge.cancel(job_id)
+                if self.bridge is not None:
+                    self.bridge.cancel(job_id)
+        overlay = getattr(self, "splash_overlay", None)
+        if overlay is not None:
+            overlay.finish_immediately()
         self.poll_timer.stop()
         self.think_timer.stop()
         self.store.save()

@@ -161,7 +161,7 @@ class StreamService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ARC Media Streaming")
             .setContentText("Relaying direct stream to external player")
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.arc_loader_icon)
             .setContentIntent(openPending)
             .addAction(0, "Stop Stream", stopPending)
             .setDeleteIntent(stopPending)

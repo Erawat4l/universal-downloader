@@ -72,15 +72,18 @@ if os.environ.get("ARC_BUNDLE_ARIA2", "") == "1":
             continue
 
 datas = list(ENGINE_DATA)
-font_path = HERE / "assets" / "Roboto-Variable.ttf"
-font_license = HERE / "assets" / "Roboto-OFL.txt"
-icon_data_path = HERE / "assets" / "arc.ico"
-if font_path.is_file():
-    datas.append((str(font_path), "assets"))
-if font_license.is_file():
-    datas.append((str(font_license), "assets"))
-if icon_data_path.is_file():
-    datas.append((str(icon_data_path), "assets"))
+for asset_name in (
+    "Roboto-Variable.ttf",
+    "Roboto-OFL.txt",
+    "arc.ico",
+    "arc-256.png",
+    "arc-512.png",
+    "splash.png",
+    "loader_icon_white.png",
+):
+    asset_file = HERE / "assets" / asset_name
+    if asset_file.is_file():
+        datas.append((str(asset_file), "assets"))
 for package in ("yt_dlp",):
     try:
         datas += collect_data_files(package)
@@ -89,7 +92,7 @@ for package in ("yt_dlp",):
 
 # Keep the exe small and predictable: nothing here is used by the app.
 excludes = [
-    "tkinter", "_tkinter", "matplotlib", "numpy", "pandas", "scipy", "PIL",
+    "matplotlib", "numpy", "pandas", "scipy", "PIL",
     "IPython", "jupyter", "notebook", "pytest", "setuptools", "pip",
     "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets",
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
@@ -126,12 +129,33 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+splash_path = HERE / "assets" / "splash.png"
+splash = (
+    Splash(
+        str(splash_path),
+        binaries=a.binaries,
+        datas=a.datas,
+        text_pos=None,
+        always_on_top=True,
+    )
+    if splash_path.is_file()
+    else None
+)
+
+exe_splash_args = (
+    [splash, splash.binaries]
+    if (splash is not None and ONEFILE)
+    else ([splash] if splash is not None else [])
+)
+
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries if ONEFILE else [],
     a.datas if ONEFILE else [],
+    *exe_splash_args,
     [],
+    exclude_binaries=(not ONEFILE),
     name="ARC",
     debug=False,
     bootloader_ignore_signals=False,
@@ -152,6 +176,7 @@ exe = EXE(
 if not ONEFILE:
     coll = COLLECT(
         exe,
+        *([splash.binaries] if splash is not None else []),
         a.binaries,
         a.datas,
         strip=False,
