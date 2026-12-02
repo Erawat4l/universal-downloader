@@ -32,6 +32,7 @@ from .. import __version__, theme
 from ..engine_bridge import EngineBridge
 from ..models import match_quality_key, resolve_track_for_quality, sort_quality_labels
 from ..store import Store, human_size
+from . import icons
 from .dialogs import (
     AboutFeaturesDialog, AudioSelectDialog, GoogleYouTubeDialog,
     SeriesDownloadDialog, StreamingPlayerDialog, TelegramLoginDialog,
@@ -57,53 +58,8 @@ class _WorkerSignals(QWidget):
 
 
 def _nav_icon(name: str) -> QIcon:
-    """Small outline icons matching the APK tabs; drawn locally for font parity."""
-    def render(color: str) -> QPixmap:
-        pixmap = QPixmap(24, 24)
-        pixmap.fill(Qt.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor(color), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        if name == "Home":
-            painter.drawPolyline(QPolygon([QPoint(3, 11), QPoint(12, 3), QPoint(21, 11)]))
-            painter.drawLine(6, 10, 6, 21)
-            painter.drawLine(18, 10, 18, 21)
-            painter.drawLine(6, 21, 18, 21)
-            painter.drawLine(10, 21, 10, 15)
-            painter.drawLine(14, 21, 14, 15)
-        elif name == "Activity":
-            painter.drawLine(12, 3, 12, 20)
-            painter.drawLine(6, 14, 12, 21)
-            painter.drawLine(18, 14, 12, 21)
-        elif name == "Download":
-            painter.drawLine(12, 3, 12, 15)
-            painter.drawLine(7, 10, 12, 15)
-            painter.drawLine(17, 10, 12, 15)
-            painter.drawLine(4, 17, 4, 21)
-            painter.drawLine(20, 17, 20, 21)
-            painter.drawLine(4, 21, 20, 21)
-        elif name == "Library":
-            painter.drawRoundedRect(4, 3, 16, 18, 2, 2)
-            painter.drawLine(8, 8, 16, 8)
-            painter.drawLine(8, 12, 16, 12)
-            painter.drawLine(8, 16, 16, 16)
-        else:  # Settings cog, using vector lines instead of a missing font glyph.
-            points = []
-            import math
-            for i in range(24):
-                radius = 10 if i % 3 else 7.5
-                angle = math.pi * 2 * i / 24 - math.pi / 2
-                points.append(QPoint(round(12 + radius * math.cos(angle)), round(12 + radius * math.sin(angle))))
-            painter.drawPolygon(QPolygon(points))
-            painter.drawEllipse(QPoint(12, 12), 3, 3)
-        painter.end()
-        return pixmap
-
-    icon = QIcon()
-    icon.addPixmap(render(theme.ARC_MUTED), QIcon.Normal, QIcon.Off)
-    icon.addPixmap(render(theme.ARC_WHITE), QIcon.Active, QIcon.Off)
-    icon.addPixmap(render(theme.ARC_BLACK), QIcon.Normal, QIcon.On)
-    return icon
+    """Monochrome vector icons matching the APK bottom nav tabs."""
+    return icons.nav_icon(name)
 
 
 class _NavRailButton(QPushButton):

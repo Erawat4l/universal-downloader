@@ -12,14 +12,15 @@ AsyncImage (Coil)            ->  AsyncImage
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Iterable, Optional
 
-from PySide6.QtCore import Qt, QUrl, Signal, QRectF, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QFontMetrics, QPixmap
+from PySide6.QtCore import Qt, QUrl, Signal, QRectF, QSize, QTimer, QPropertyAnimation, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QProgressBar,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QAbstractButton, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .. import theme
@@ -74,6 +75,133 @@ class SectionHeader(QWidget):
     @property
     def clicked(self):
         return self.action_button.clicked if self.action_button else None
+
+
+class Toggle(QAbstractButton):
+    """Animated 160ms monochrome switch (ArcWhite track + black thumb when on)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(46, 26)
+        self.setCursor(Qt.PointingHandCursor)
+        self._pos = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self.toggled.connect(self._animate_to)
+
+    def _on_anim(self, val) -> None:
+        try:
+            self._pos = float(val)
+        except (TypeError, ValueError):
+            self._pos = 1.0 if self.isChecked() else 0.0
+        self.update()
+
+    def _animate_to(self, checked: bool) -> None:
+        target = 1.0 if checked else 0.0
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(target)
+        self._anim.start()
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        was = self.isChecked()
+        super().setChecked(checked)
+        if self.signalsBlocked() or was == bool(checked):
+            self._pos = 1.0 if checked else 0.0
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        p = max(0.0, min(1.0, self._pos))
+        track_rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        if p >= 0.5:
+            painter.setPen(QPen(QColor(theme.ARC_WHITE), 1.0))
+            painter.setBrush(QColor(theme.ARC_WHITE))
+        else:
+            painter.setPen(QPen(QColor(theme.ARC_BORDER_SUBTLE), 1.0))
+            painter.setBrush(QColor(theme.ARC_RAISED))
+        painter.drawRoundedRect(track_rect, 12.5, 12.5)
+
+        thumb_d = 18.0
+        x = 4.0 + p * (self.width() - thumb_d - 8.0)
+        y = (self.height() - thumb_d) / 2.0
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.ARC_BLACK if p >= 0.5 else theme.ARC_MUTED))
+        painter.drawEllipse(QRectF(x, y, thumb_d, thumb_d))
+
+
+class SettingRow(QFrame):
+    """APK-style Settings row: 40px icon tile, 15/600 title, muted sub, trailing icon."""
+
+    clicked = Signal()
+
+    def __init__(
+        self,
+        icon_name: str,
+        title: str,
+        subtitle: str = "",
+        trailing_icon: str = "chevron",
+        trailing_widget: Optional[QWidget] = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("SettingRow")
+        self._clickable = trailing_widget is None
+        if self._clickable:
+            self.setCursor(Qt.PointingHandCursor)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 13, 14, 13)
+        row.setSpacing(13)
+
+        icon_tile = QLabel()
+        icon_tile.setFixedSize(40, 40)
+        icon_tile.setAlignment(Qt.AlignCenter)
+        icon_tile.setPixmap(icons.pixmap(icon_name, theme.ARC_WHITE, 18))
+        icon_tile.setStyleSheet(
+            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
+            f" border-radius: 12px;"
+        )
+        row.addWidget(icon_tile)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+        self.title_label = label(title, "SectionHeader")
+        self.title_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.subtitle_label = label(subtitle, "Meta", word_wrap=True)
+        self.subtitle_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.subtitle_label.setVisible(bool(subtitle))
+        text_col.addWidget(self.title_label)
+        text_col.addWidget(self.subtitle_label)
+        row.addLayout(text_col, 1)
+
+        self._trailing_icon_label: Optional[QLabel] = None
+        if trailing_widget is not None:
+            row.addWidget(trailing_widget, 0, Qt.AlignVCenter)
+        elif trailing_icon:
+            t_lbl = QLabel()
+            t_lbl.setFixedSize(20, 20)
+            t_lbl.setAlignment(Qt.AlignCenter)
+            t_lbl.setPixmap(icons.pixmap(trailing_icon, theme.ARC_MUTED, 16))
+            row.addWidget(t_lbl, 0, Qt.AlignVCenter)
+            self._trailing_icon_label = t_lbl
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(text)
+
+    def set_subtitle(self, text: str) -> None:
+        self.subtitle_label.setText(text)
+        self.subtitle_label.setVisible(bool(text))
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        super().mouseReleaseEvent(event)
+        if self._clickable and event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self.clicked.emit()
 
 
 class StatusPill(QWidget):
@@ -230,9 +358,9 @@ class AsyncImage(QWidget):
         self._label.setFixedSize(width, height)
         self._label.setAlignment(Qt.AlignCenter)
         self._label.setStyleSheet(
-            f"background-color: #1E1E1E; border-radius: 10px; color: {theme.ARC_SUBTLE}; font-size: 18px;"
+            f"background-color: {theme.ARC_RAISED}; border-radius: 10px;"
         )
-        self._label.setText("\u25B6")
+        self._label.setPixmap(icons.pixmap("play", theme.ARC_SUBTLE, 18))
         layout.addWidget(self._label)
 
     @classmethod
@@ -312,10 +440,9 @@ class AsyncImage(QWidget):
 
     def _show_placeholder(self) -> None:
         self._pixmap = None
-        self._label.setPixmap(QPixmap())
-        self._label.setText("\u25B6")
+        self._label.setPixmap(icons.pixmap("play", theme.ARC_SUBTLE, 18))
         self._label.setStyleSheet(
-            f"background-color: #1E1E1E; border-radius: 10px; color: {theme.ARC_SUBTLE}; font-size: 18px;"
+            f"background-color: {theme.ARC_RAISED}; border-radius: 10px;"
         )
 
 
@@ -353,6 +480,60 @@ class EmptyState(QFrame):
         layout.addWidget(detail_label)
 
 
+class _SpinnerRing(QWidget):
+    """Animated monochrome spinner for ThinkingCard."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(28, 28)
+        self._spinning = False
+        self._icon_name = "check"
+        self._icon_color = theme.ARC_WHITE
+        self._border_color = theme.ARC_BORDER_SUBTLE
+        self._angle = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(45)
+        self._timer.timeout.connect(self._step)
+
+    def _step(self) -> None:
+        self._angle = (self._angle + 18) % 360
+        self.update()
+
+    def set_running(self) -> None:
+        self._spinning = True
+        self._border_color = theme.ARC_BORDER_SUBTLE
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def set_result(self, is_error: bool) -> None:
+        self._spinning = False
+        self._timer.stop()
+        self._icon_name = "close" if is_error else "check"
+        self._icon_color = theme.ARC_ERROR if is_error else theme.ARC_WHITE
+        self._border_color = "#4A2424" if is_error else theme.ARC_BORDER_SUBTLE
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        painter.setPen(QPen(QColor(self._border_color), 1.0))
+        painter.setBrush(QColor(theme.ARC_RAISED))
+        painter.drawEllipse(rect)
+
+        if self._spinning:
+            arc_rect = QRectF(6.0, 6.0, self.width() - 12.0, self.height() - 12.0)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme.ARC_BORDER_SUBTLE), 2.0, Qt.SolidLine, Qt.RoundCap))
+            painter.drawEllipse(arc_rect)
+            painter.setPen(QPen(QColor(theme.ARC_WHITE), 2.0, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(arc_rect, -self._angle * 16, -110 * 16)
+        else:
+            pm = icons.pixmap(self._icon_name, self._icon_color, 14)
+            painter.drawPixmap((self.width() - 14) // 2, (self.height() - 14) // 2, pm)
+
+
 class ThinkingCard(QFrame):
     """The ClaudeThinkingCard HUD: elapsed seconds, steps, and the sanitised trace.
 
@@ -374,20 +555,14 @@ class ThinkingCard(QFrame):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setSpacing(8)
 
         header = QWidget()
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(2, 2, 2, 2)
         header_layout.setSpacing(10)
 
-        self.icon_tile = QLabel("\u25CB")
-        self.icon_tile.setFixedSize(26, 26)
-        self.icon_tile.setAlignment(Qt.AlignCenter)
-        self.icon_tile.setStyleSheet(
-            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
-            f" border-radius: 13px; color: {theme.ARC_WHITE}; font-size: 12px;"
-        )
+        self.icon_tile = _SpinnerRing()
         header_layout.addWidget(self.icon_tile)
 
         text_column = QVBoxLayout()
@@ -395,7 +570,8 @@ class ThinkingCard(QFrame):
         text_column.setSpacing(2)
         self.title_label = label("Ready", "SectionHeader")
         self.title_label.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {theme.ARC_WHITE};")
-        self.detail_label = label("", "Meta")
+        self.title_label.setWordWrap(True)
+        self.detail_label = label("", "Meta", word_wrap=True)
         text_column.addWidget(self.title_label)
         text_column.addWidget(self.detail_label)
         header_layout.addLayout(text_column, 1)
@@ -408,16 +584,20 @@ class ThinkingCard(QFrame):
         self.retry_button.setVisible(False)
         header_layout.addWidget(self.retry_button)
 
-        self.toggle_button = QPushButton("Details \u25BE")
+        self.toggle_button = QPushButton("Details")
         self.toggle_button.setObjectName("Ghost")
+        self.toggle_button.setLayoutDirection(Qt.RightToLeft)
+        self.toggle_button.setIcon(icons.icon("chevron_down", theme.ARC_MUTED, 14))
+        self.toggle_button.setIconSize(QSize(14, 14))
         self.toggle_button.setCursor(Qt.PointingHandCursor)
         self.toggle_button.clicked.connect(self.toggle)
         header_layout.addWidget(self.toggle_button)
         root.addWidget(header)
 
         self.body = QWidget()
+        self.body.setMaximumHeight(0)
         body_layout = QVBoxLayout(self.body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setContentsMargins(0, 2, 0, 0)
         body_layout.setSpacing(8)
 
         self.log_box = QFrame()
@@ -428,8 +608,8 @@ class ThinkingCard(QFrame):
 
         log_header = QHBoxLayout()
         dot = QLabel()
-        dot.setFixedSize(8, 8)
-        dot.setStyleSheet(f"background-color: {theme.ARC_SUCCESS}; border-radius: 4px;")
+        dot.setFixedSize(7, 7)
+        dot.setStyleSheet(f"background-color: {theme.ARC_MUTED}; border-radius: 3.5px;")
         self.log_dot = dot
         log_header.addWidget(dot)
         caption = QLabel("Execution Process Trace")
@@ -441,6 +621,8 @@ class ThinkingCard(QFrame):
         log_header.addStretch(1)
         self.copy_button = QPushButton("Copy")
         self.copy_button.setObjectName("Ghost")
+        self.copy_button.setIcon(icons.icon("copy", theme.ARC_MUTED, 13))
+        self.copy_button.setIconSize(QSize(13, 13))
         self.copy_button.setCursor(Qt.PointingHandCursor)
         self.copy_button.clicked.connect(lambda: self.copy_logs.emit())
         log_header.addWidget(self.copy_button)
@@ -461,8 +643,18 @@ class ThinkingCard(QFrame):
 
         body_layout.addWidget(self.log_box)
         self.body.setVisible(False)
+        self._expand_anim = QPropertyAnimation(self.body, b"maximumHeight", self)
+        self._expand_anim.setDuration(160)
+        self._expand_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._expand_anim.finished.connect(self._on_expand_finished)
         root.addWidget(self.body)
         self.setVisible(False)
+
+    def _on_expand_finished(self) -> None:
+        if self._expanded:
+            self.body.setMaximumHeight(16777215)
+        else:
+            self.body.setVisible(False)
 
     # ------------------------------------------------------------------ state
     def start(self, action: str, live_step: str = "") -> None:
@@ -471,26 +663,25 @@ class ThinkingCard(QFrame):
         self._logs = ""
         self._is_error = False
         self._expanded = False
+        self._expand_anim.stop()
+        self.body.setMaximumHeight(0)
         self.body.setVisible(False)
-        self.toggle_button.setText("Details \u25BE")
+        self.toggle_button.setText("Details")
+        self.toggle_button.setIcon(icons.icon("chevron_down", theme.ARC_MUTED, 14))
         self.retry_button.setVisible(False)
-        self.title_label.setText(live_step or action or "Searching catalog...")
-        self.detail_label.setText("0.0s")
-        self.icon_tile.setText("\u25CC")
-        self.icon_tile.setStyleSheet(
-            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
-            f" border-radius: 13px; color: {theme.ARC_MUTED}; font-size: 13px; font-weight: 700;"
-        )
-        self.log_dot.setStyleSheet(f"background-color: {theme.ARC_MUTED}; border-radius: 4px;")
+        self.title_label.setText("Processing... [0.0s]")
+        self.detail_label.setText(live_step or action or "Searching media catalog")
+        self.icon_tile.set_running()
+        self.log_dot.setStyleSheet(f"background-color: {theme.ARC_MUTED}; border-radius: 3.5px;")
         self._render()
         self.setVisible(True)
 
     def tick(self, elapsed_seconds: float, live_step: str = "") -> None:
         if not self._running:
             return
+        self.title_label.setText(f"Processing... [{elapsed_seconds:.1f}s]")
         if live_step:
-            self.title_label.setText(live_step)
-        self.detail_label.setText(f"{elapsed_seconds:.1f}s")
+            self.detail_label.setText(live_step)
 
     def finish(self, action: str, duration_seconds: float, steps: list[str],
                logs: str = "", is_error: bool = False) -> None:
@@ -498,36 +689,43 @@ class ThinkingCard(QFrame):
         self._steps = list(steps or [])
         self._logs = logs or ""
         self._is_error = bool(is_error)
-        accent = theme.ARC_ERROR if is_error else theme.ARC_SUCCESS
+        accent = theme.ARC_ERROR if is_error else theme.ARC_WHITE
         self.retry_button.setVisible(bool(is_error))
+        self.icon_tile.set_result(is_error)
         if is_error:
             self.title_label.setText(f"Failed in {duration_seconds:.1f}s")
             self.detail_label.setText(action or "Request failed")
-            self.icon_tile.setText("\u2715")
-            self.icon_tile.setStyleSheet(
-                f"background-color: #2A1616; border: 1px solid #4A2424; border-radius: 13px;"
-                f" color: {theme.ARC_ERROR}; font-size: 12px; font-weight: 700;"
-            )
         else:
             step_word = "step" if len(self._steps) == 1 else "steps"
             self.title_label.setText(
                 f"Completed in {duration_seconds:.1f}s \u00b7 {len(self._steps)} {step_word}"
             )
             self.detail_label.setText(action)
-            self.icon_tile.setText("\u2713")
-            self.icon_tile.setStyleSheet(
-                f"background-color: #16281A; border: 1px solid #26482D; border-radius: 13px;"
-                f" color: {theme.ARC_SUCCESS}; font-size: 12px; font-weight: 700;"
-            )
-        self.log_dot.setStyleSheet(f"background-color: {accent}; border-radius: 4px;")
+        self.log_dot.setStyleSheet(f"background-color: {accent}; border-radius: 3.5px;")
         self.copy_button.setVisible(bool(self._logs.strip()))
         self._render()
         self.setVisible(True)
 
     def toggle(self) -> None:
         self._expanded = not self._expanded
-        self.body.setVisible(self._expanded)
-        self.toggle_button.setText("Hide \u25B4" if self._expanded else "Details \u25BE")
+        self.toggle_button.setText("Hide" if self._expanded else "Details")
+        self.toggle_button.setIcon(
+            icons.icon("chevron_up" if self._expanded else "chevron_down", theme.ARC_MUTED, 14)
+        )
+        self._expand_anim.stop()
+        if self._expanded:
+            self.body.setVisible(True)
+            self.body.setMaximumHeight(16777215)
+            target_h = max(40, self.body.sizeHint().height())
+            self.body.setMaximumHeight(0)
+            self._expand_anim.setStartValue(0)
+            self._expand_anim.setEndValue(target_h)
+            self._expand_anim.start()
+        else:
+            cur_h = max(0, self.body.height())
+            self._expand_anim.setStartValue(cur_h)
+            self._expand_anim.setEndValue(0)
+            self._expand_anim.start()
 
     def _render(self) -> None:
         if self._steps:
@@ -593,7 +791,11 @@ class JobCard(QFrame):
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
+        self.progress.setFixedHeight(8)
         self.progress.setTextVisible(False)
+        self._progress_anim = QPropertyAnimation(self.progress, b"value", self)
+        self._progress_anim.setDuration(250)
+        self._progress_anim.setEasingCurve(QEasingCurve.OutCubic)
         root.addWidget(self.progress)
 
         stats = QHBoxLayout()
@@ -609,13 +811,13 @@ class JobCard(QFrame):
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
         actions.addStretch(1)
-        self.open_button = self._button("Open", self.open_clicked)
-        self.retry_button = self._button("Retry", self.retry_clicked)
-        self.logs_button = self._button("Copy Logs", self.logs_clicked)
-        self.pause_button = self._button("Pause", self.pause_clicked)
-        self.resume_button = self._button("Resume", self.resume_clicked)
-        self.cancel_button = self._button("Cancel", self.cancel_clicked)
-        self.dismiss_button = self._button("Dismiss", self.dismiss_clicked)
+        self.open_button = self._button("Open", self.open_clicked, "play")
+        self.retry_button = self._button("Retry", self.retry_clicked, "refresh")
+        self.logs_button = self._button("Copy Logs", self.logs_clicked, "copy")
+        self.pause_button = self._button("Pause", self.pause_clicked, "pause")
+        self.resume_button = self._button("Resume", self.resume_clicked, "play")
+        self.cancel_button = self._button("Cancel", self.cancel_clicked, "close")
+        self.dismiss_button = self._button("Dismiss", self.dismiss_clicked, "close")
         for button in (self.open_button, self.retry_button, self.logs_button,
                        self.pause_button, self.resume_button, self.cancel_button,
                        self.dismiss_button):
@@ -623,9 +825,12 @@ class JobCard(QFrame):
         root.addLayout(actions)
         self.update(job)
 
-    def _button(self, text: str, signal) -> QPushButton:
+    def _button(self, text: str, signal, icon_name: str = "") -> QPushButton:
         button = QPushButton(text)
         button.setObjectName("Ghost")
+        if icon_name:
+            button.setIcon(icons.icon(icon_name, theme.ARC_MUTED, 14))
+            button.setIconSize(QSize(14, 14))
         button.setCursor(Qt.PointingHandCursor)
         button.clicked.connect(lambda _=False: signal.emit(self.job_id))
         return button
@@ -678,7 +883,7 @@ class JobCard(QFrame):
             pill_color = theme.ARC_ERROR
         elif status == "Complete":
             pill_label = "Complete"
-            pill_color = theme.ARC_SUCCESS
+            pill_color = theme.ARC_WHITE
         elif status == "Downloading":
             pill_label = "Downloading"
             pill_color = theme.ARC_WHITE
@@ -689,10 +894,18 @@ class JobCard(QFrame):
         self.status_pill.set_text(pill_label, pill_color)
         self.progress.setObjectName("Failed" if status == "Failed" else "Progress")
         if connecting or (is_muxing and (percent <= 0.5 or percent >= 99.0)):
+            self._progress_anim.stop()
             self.progress.setRange(0, 0)
         else:
             self.progress.setRange(0, 1000)
-            self.progress.setValue(int(percent * 10))
+            target_val = int(percent * 10)
+            if abs(target_val - self.progress.value()) >= 2:
+                self._progress_anim.stop()
+                self._progress_anim.setStartValue(self.progress.value())
+                self._progress_anim.setEndValue(target_val)
+                self._progress_anim.start()
+            else:
+                self.progress.setValue(target_val)
         self.progress.style().unpolish(self.progress)
         self.progress.style().polish(self.progress)
 
@@ -784,6 +997,7 @@ class LibraryCard(QFrame):
         self.open_button.clicked.connect(lambda: self.open_clicked.emit(self.path))
         self.folder_button = QPushButton("Folder")
         self.folder_button.setObjectName("Ghost")
+        self.folder_button.setToolTip("Show in folder")
         self.folder_button.setCursor(Qt.PointingHandCursor)
         self.folder_button.clicked.connect(lambda: self.folder_clicked.emit(self.path))
         self.delete_button = QPushButton("Delete")
@@ -803,7 +1017,15 @@ class LibraryCard(QFrame):
         from ..store import human_size
         size = human_size(entry.get("size_bytes"))
         detail = str(entry.get("detail", ""))
-        self.meta_label.setText(f"{detail} \u00b7 {size}" if size != "--" else detail)
+        ts = entry.get("finished_at")
+        date_str = ""
+        if ts:
+            try:
+                date_str = datetime.fromtimestamp(float(ts)).strftime("%b %d, %Y")
+            except (TypeError, ValueError, OSError):
+                date_str = ""
+        parts = [p for p in (detail, size if size != "--" else "", date_str) if p]
+        self.meta_label.setText(" \u00b7 ".join(parts))
         self._full_title = str(entry.get("title", "File"))
         self.path = str(entry.get("path", self.path) or "")
         self.path_label.setToolTip(self.path)
@@ -842,8 +1064,8 @@ class Toast(QWidget):
         self.setObjectName("Toast")
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setStyleSheet(
-            f"QWidget#Toast {{ background-color: #F2141414; border: 1px solid {theme.ARC_BORDER_STRONG};"
-            f" border-radius: 20px; }}"
+            f"QWidget#Toast {{ background-color: {theme.ARC_SURFACE}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
+            f" border-radius: 18px; }}"
         )
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 10, 18, 10)

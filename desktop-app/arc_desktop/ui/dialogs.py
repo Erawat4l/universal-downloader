@@ -15,21 +15,64 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .. import platform_adapter, theme
+from . import icons
 
 
 def _dialog_style(dialog: QDialog) -> None:
     dialog.setStyleSheet(
-        f"QDialog {{ background-color: {theme.ARC_SURFACE}; color: {theme.ARC_WHITE}; }}"
+        f"QDialog {{ background-color: {theme.ARC_SURFACE}; color: {theme.ARC_WHITE};"
+        f" border: 1px solid {theme.ARC_BORDER_SUBTLE}; }}"
     )
+
+
+class ChoiceListDialog(QDialog):
+    """Monochrome single-select chip/row modal matching the Android edit dialogs."""
+
+    def __init__(self, title: str, options: list[str], current: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.selected_value: str = current
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        _dialog_style(self)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(10)
+
+        head = QLabel(title)
+        head.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {theme.ARC_WHITE};")
+        layout.addWidget(head)
+
+        for opt in options:
+            is_sel = str(opt) == str(current)
+            btn = QPushButton(str(opt))
+            btn.setObjectName("Primary" if is_sel else "")
+            if is_sel:
+                btn.setIcon(icons.icon("check", theme.ARC_BLACK, 15))
+                btn.setIconSize(QSize(15, 15))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(42)
+            btn.clicked.connect(lambda _=False, v=str(opt): self._pick(v))
+            layout.addWidget(btn)
+
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("Ghost")
+        cancel.setCursor(Qt.PointingHandCursor)
+        cancel.clicked.connect(self.reject)
+        layout.addWidget(cancel, 0, Qt.AlignRight)
+
+    def _pick(self, value: str) -> None:
+        self.selected_value = value
+        self.accept()
 
 
 class SeriesDownloadDialog(QDialog):
@@ -216,9 +259,18 @@ class AboutFeaturesDialog(QDialog):
             "YouTube Cookie Auth & Execution Engine Logs",
         ]
         for feat in features:
-            row = QLabel(f"\u2022  {feat}")
-            row.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 12px;")
-            layout.addWidget(row)
+            f_row = QHBoxLayout()
+            f_row.setContentsMargins(0, 0, 0, 0)
+            f_row.setSpacing(8)
+            bullet = QLabel()
+            bullet.setFixedSize(16, 16)
+            bullet.setPixmap(icons.pixmap("check", theme.ARC_MUTED, 14))
+            row = QLabel(feat)
+            row.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 13px;")
+            row.setWordWrap(True)
+            f_row.addWidget(bullet, 0, Qt.AlignVCenter)
+            f_row.addWidget(row, 1)
+            layout.addLayout(f_row)
 
         ok_btn = QPushButton("Done")
         ok_btn.setObjectName("Primary")
@@ -569,14 +621,19 @@ class GoogleYouTubeDialog(QDialog):
 
         warn = QFrame()
         warn.setStyleSheet(
-            "background-color: #1E1711; border: 1px solid #4A3015; border-radius: 10px;"
+            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE}; border-radius: 12px;"
         )
         warn_layout = QHBoxLayout(warn)
-        warn_layout.setContentsMargins(12, 8, 12, 8)
+        warn_layout.setContentsMargins(12, 10, 12, 10)
+        warn_layout.setSpacing(10)
+        w_icon = QLabel()
+        w_icon.setFixedSize(16, 16)
+        w_icon.setPixmap(icons.pixmap("info", theme.ARC_WHITE, 16))
         w_lbl = QLabel("Use a secondary Google account, not your primary one.")
-        w_lbl.setStyleSheet("color: #FFD59E; font-size: 12px;")
+        w_lbl.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 12px;")
         w_lbl.setWordWrap(True)
-        warn_layout.addWidget(w_lbl)
+        warn_layout.addWidget(w_icon, 0, Qt.AlignVCenter)
+        warn_layout.addWidget(w_lbl, 1)
         layout.addWidget(warn)
 
         row_browsers = QHBoxLayout()

@@ -12,18 +12,17 @@ from typing import Optional
 from PySide6.QtCore import Qt, QSize, Signal
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-    QVBoxLayout, QWidget, QStackedWidget, QButtonGroup,
+    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QButtonGroup,
 )
 
 from .. import theme
 from ..models import prioritize_audio_choices
-from ..store import human_size
 from . import icons
+from .dialogs import ChoiceListDialog
 from .widgets import (
     AsyncImage, ChipBar, EmptyState, JobCard, LibraryCard, SectionHeader,
-    StatusPill, ThinkingCard, card, divider, label,
+    SettingRow, StatusPill, ThinkingCard, Toggle, card, label,
 )
 
 AUDIO_QUALITIES = [
@@ -291,8 +290,12 @@ class SearchPage(QWidget):
         top, top_layout = card("horizontal", 12, 0)
         top.setObjectName("")
         top.setStyleSheet("background: transparent; border: none;")
-        self.back_button = QPushButton("\u2190  Back")
+        self.back_button = QPushButton("")
         self.back_button.setObjectName("Ghost")
+        self.back_button.setIcon(icons.icon("back", theme.ARC_WHITE, 18))
+        self.back_button.setIconSize(QSize(18, 18))
+        self.back_button.setFixedSize(38, 38)
+        self.back_button.setToolTip("Back")
         self.back_button.setCursor(Qt.PointingHandCursor)
         self.back_button.clicked.connect(lambda: self.back_requested.emit())
         top_layout.addWidget(self.back_button)
@@ -388,8 +391,10 @@ class SearchPage(QWidget):
             column.addWidget(label(meta_text, "Meta"))
             column.addStretch(1)
             row.addLayout(column, 1)
-            arrow = QLabel("\u203A")
-            arrow.setStyleSheet(f"color: {theme.ARC_SUBTLE}; font-size: 20px;")
+            arrow = QLabel()
+            arrow.setFixedSize(20, 20)
+            arrow.setAlignment(Qt.AlignCenter)
+            arrow.setPixmap(icons.pixmap("chevron", theme.ARC_SUBTLE, 18))
             row.addWidget(arrow, 0, Qt.AlignVCenter)
             item_layout.addLayout(row)
 
@@ -459,8 +464,12 @@ class AnalysisPage(QWidget):
         top, top_layout = card("horizontal", 12, 0)
         top.setObjectName("")
         top.setStyleSheet("background: transparent; border: none;")
-        self.back_button = QPushButton("\u2190  Back")
+        self.back_button = QPushButton("")
         self.back_button.setObjectName("Ghost")
+        self.back_button.setIcon(icons.icon("back", theme.ARC_WHITE, 18))
+        self.back_button.setIconSize(QSize(18, 18))
+        self.back_button.setFixedSize(38, 38)
+        self.back_button.setToolTip("Back")
         self.back_button.setCursor(Qt.PointingHandCursor)
         self.back_button.clicked.connect(lambda: self.back_requested.emit())
         top_layout.addWidget(self.back_button)
@@ -597,38 +606,47 @@ class AnalysisPage(QWidget):
 
         # ------------------------------------------------------------ quality
         self.quality_header = SectionHeader("Video Quality")
-        self.quality_combo = QComboBox()
-        self.quality_combo.setCursor(Qt.PointingHandCursor)
-        self.quality_combo.currentTextChanged.connect(
-            lambda value: self.quality_changed.emit(value)
-        )
+        self._current_quality = "Best Available"
+        self.quality_chips = ChipBar()
+        self.quality_chips.selected.connect(self._on_quality_picked)
         self.quality_size_hint = label("", "MetaDim")
         quality_box = QVBoxLayout()
         quality_box.setContentsMargins(0, 0, 0, 0)
         quality_box.setSpacing(6)
-        quality_box.addWidget(self.quality_combo)
+        quality_box.addWidget(self.quality_chips)
         quality_box.addWidget(self.quality_size_hint)
         self._scroll.add(self.quality_header)
         self._scroll.add_layout(quality_box)
 
         # ------------------------------------------------------------ actions
-        self.download_button = QPushButton("Download")
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 4, 0, 0)
+        actions_row.setSpacing(12)
+        self.download_button = QPushButton("  Download")
         self.download_button.setObjectName("Primary")
+        self.download_button.setIcon(icons.icon("download", theme.ARC_BLACK, 16))
+        self.download_button.setIconSize(QSize(16, 16))
         self.download_button.setCursor(Qt.PointingHandCursor)
-        self.download_button.setFixedHeight(50)
+        self.download_button.setFixedHeight(48)
         self.download_button.clicked.connect(lambda: self.download_requested.emit())
-        self.stream_button = QPushButton("\u25B6   Stream")
+        self.stream_button = QPushButton("  Stream")
         self.stream_button.setObjectName("Outlined")
+        self.stream_button.setIcon(icons.icon("play", theme.ARC_WHITE, 16))
+        self.stream_button.setIconSize(QSize(16, 16))
         self.stream_button.setCursor(Qt.PointingHandCursor)
         self.stream_button.setFixedHeight(48)
         self.stream_button.clicked.connect(lambda: self.stream_requested.emit())
-        self.copy_button = QPushButton("Copy direct link")
+        actions_row.addWidget(self.download_button, 1)
+        actions_row.addWidget(self.stream_button, 1)
+        self._scroll.add_layout(actions_row)
+
+        self.copy_button = QPushButton("  Copy direct link")
         self.copy_button.setObjectName("Ghost")
+        self.copy_button.setIcon(icons.icon("copy", theme.ARC_MUTED, 14))
+        self.copy_button.setIconSize(QSize(14, 14))
         self.copy_button.setCursor(Qt.PointingHandCursor)
         self.copy_button.setFixedHeight(34)
         self.copy_button.clicked.connect(lambda: self.copy_link_requested.emit())
-        self._scroll.add(self.download_button)
-        self._scroll.add(self.stream_button)
         self._scroll.add(self.copy_button)
         self._scroll.add_stretch()
         self._playlist_cards: list[QWidget] = []
@@ -670,7 +688,7 @@ class AnalysisPage(QWidget):
                        self.episode_chips, self.audio_header, self.audio_chips,
                        self.sub_header, self.sub_chips, self.stream_type_header,
                        self.video_chip, self.audio_chip, self.quality_header,
-                       self.quality_combo, self.quality_size_hint,
+                       self.quality_chips, self.quality_size_hint,
                        self.playlist_header, self.playlist_frame,
                        self.stream_button, self.copy_button):
             widget.setVisible(False)
@@ -805,8 +823,11 @@ class AnalysisPage(QWidget):
                 name.setStyleSheet("font-size: 12px;")
                 name.setWordWrap(False)
                 row_layout.addWidget(name, 1)
-                play = QPushButton("\u25B6")
+                play = QPushButton("")
                 play.setObjectName("Ghost")
+                play.setIcon(icons.icon("play", theme.ARC_MUTED, 14))
+                play.setIconSize(QSize(14, 14))
+                play.setFixedSize(32, 32)
                 play.setCursor(Qt.PointingHandCursor)
                 play.clicked.connect(lambda _=False, e=entry: self.playlist_item_selected.emit(e))
                 row_layout.addWidget(play)
@@ -814,9 +835,9 @@ class AnalysisPage(QWidget):
                 self._playlist_cards.append(row)
 
         self.download_button.setText(
-            f"Download Playlist \u00b7 {len(entries)} items" if is_playlist
-            else ("Download Torrent" if is_torrent
-                  else ("Download File" if is_file else f"Download {quality}"))
+            f"  Download Playlist \u00b7 {len(entries)} items" if is_playlist
+            else ("  Download Torrent" if is_torrent
+                  else ("  Download File" if is_file else f"  Download {quality}"))
         )
         self.download_button.setEnabled(True)
         can_play_stream = can_stream and media_type != "file" and not is_torrent
@@ -827,7 +848,7 @@ class AnalysisPage(QWidget):
         self.video_chip.setVisible(show_stream_type)
         self.audio_chip.setVisible(show_stream_type)
         self.quality_header.setVisible(can_play_stream)
-        self.quality_combo.setVisible(can_play_stream)
+        self.quality_chips.setVisible(can_play_stream)
         self.video_chip.setChecked(not audio_only)
         self.audio_chip.setChecked(audio_only)
 
@@ -839,7 +860,7 @@ class AnalysisPage(QWidget):
         self.audio_chip.setChecked(audio_only)
         self.video_chip.blockSignals(False)
         self.audio_chip.blockSignals(False)
-        self._refresh_quality_options(self.quality_combo.currentText())
+        self._refresh_quality_options(getattr(self, "_current_quality", "Best Available"))
 
     def set_busy(self, busy: bool) -> None:
         self.download_button.setEnabled(not busy)
@@ -852,8 +873,6 @@ class AnalysisPage(QWidget):
 
     # --------------------------------------------------------------- internal
     def _refresh_quality_options(self, current: str) -> None:
-        self.quality_combo.blockSignals(True)
-        self.quality_combo.clear()
         audio_only = getattr(self, "_audio_only", False)
         if audio_only:
             options = list(AUDIO_QUALITIES)
@@ -861,10 +880,18 @@ class AnalysisPage(QWidget):
         else:
             options = list(getattr(self, "_qualities", []) or []) or ["Best Available"]
             self.quality_header.set_title("Video Quality")
-        self.quality_combo.addItems(options)
-        if current in options:
-            self.quality_combo.setCurrentText(current)
-        self.quality_combo.blockSignals(False)
+        eff = current if current in options else (options[0] if options else "Best Available")
+        self._current_quality = eff
+        self.quality_chips.blockSignals(True)
+        self.quality_chips.set_items(options, eff)
+        self.quality_chips.blockSignals(False)
+
+    def _on_quality_picked(self, value: str) -> None:
+        if not value:
+            return
+        self._current_quality = value
+        self.quality_chips.set_current(value)
+        self.quality_changed.emit(value)
 
     def _on_type_toggled(self, _checked: bool) -> None:
         audio_only = self.audio_chip.isChecked()
@@ -923,7 +950,7 @@ class ActivityPage(QWidget):
 
     def _show_empty(self) -> None:
         if self._empty is None:
-            self._empty = EmptyState("No Active Downloads", "Queued downloads appear here.")
+            self._empty = EmptyState("No Active Downloads", "Queued downloads appear here.", icon_name="download")
             self.jobs_host.addWidget(self._empty)
         self._empty.setVisible(True)
 
@@ -984,8 +1011,10 @@ class LibraryPage(QWidget):
         self.subtitle = label("Downloaded media on this PC", "ScreenSubtitle")
         column.addWidget(self.subtitle)
         head.addLayout(column, 1)
-        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button = QPushButton("  Refresh")
         self.refresh_button.setObjectName("Ghost")
+        self.refresh_button.setIcon(icons.icon("refresh", theme.ARC_MUTED, 14))
+        self.refresh_button.setIconSize(QSize(14, 14))
         self.refresh_button.setCursor(Qt.PointingHandCursor)
         self.refresh_button.clicked.connect(lambda: self.refresh_requested.emit())
         head.addWidget(self.refresh_button, 0, Qt.AlignTop)
@@ -1020,7 +1049,8 @@ class LibraryPage(QWidget):
         if not shown:
             empty = EmptyState("No Files Yet",
                                "Completed downloads appear here, and files already in your "
-                               "download folder are picked up automatically.")
+                               "download folder are picked up automatically.",
+                               icon_name="folder")
             self.items_host.addWidget(empty)
             self._cards.append(empty)  # type: ignore[arg-type]
             return
@@ -1068,108 +1098,86 @@ class SettingsPage(QWidget):
 
         # ---------------------------------------------------------- downloads
         self._scroll.add(self._group("Downloads"))
-        path_card, path_layout = card("vertical", 8, 14, "Card")
-        path_layout.addWidget(label("Save Location", "SectionHeader"))
-        self.path_label = label("", "Meta")
-        self.path_label.setWordWrap(True)
-        self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        path_layout.addWidget(self.path_label)
-        path_buttons = QHBoxLayout()
-        path_buttons.setSpacing(8)
-        self.browse_button = QPushButton("Change folder")
-        self.browse_button.setObjectName("Ghost")
-        self.browse_button.setCursor(Qt.PointingHandCursor)
-        self.browse_button.clicked.connect(lambda: self.browse_requested.emit())
-        self.scan_button = QPushButton("Scan folder now")
-        self.scan_button.setObjectName("Ghost")
-        self.scan_button.setCursor(Qt.PointingHandCursor)
-        self.scan_button.clicked.connect(lambda: self.scan_requested.emit())
-        path_buttons.addWidget(self.browse_button)
-        path_buttons.addWidget(self.scan_button)
-        path_buttons.addStretch(1)
-        path_layout.addLayout(path_buttons)
-        self._scroll.add(path_card)
+        self.path_row = SettingRow("folder", "Save Location", "", trailing_icon="pencil")
+        self.path_row.clicked.connect(lambda: self.browse_requested.emit())
+        self.path_label = self.path_row.subtitle_label
+        self._scroll.add(self.path_row)
 
-        quality_card, quality_layout = card("vertical", 8, 14, "Card")
-        quality_layout.addWidget(label("Default Quality", "SectionHeader"))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        grid.addWidget(label("Video", "Meta"), 0, 0)
-        self.video_quality_combo = QComboBox()
-        self.video_quality_combo.addItems(["Ask each time"] + VIDEO_QUALITY_DEFAULTS)
-        self.video_quality_combo.currentTextChanged.connect(
-            lambda v: self.video_quality_changed.emit(v))
-        grid.addWidget(self.video_quality_combo, 0, 1)
-        grid.addWidget(label("Audio", "Meta"), 1, 0)
-        self.audio_quality_combo = QComboBox()
-        self.audio_quality_combo.addItems(["Ask each time"] + AUDIO_QUALITIES)
-        self.audio_quality_combo.currentTextChanged.connect(
-            lambda v: self.audio_quality_changed.emit(v))
-        grid.addWidget(self.audio_quality_combo, 1, 1)
-        grid.setColumnStretch(1, 1)
-        quality_layout.addLayout(grid)
+        self.scan_row = SettingRow("refresh", "Scan Download Folder", "Pick up files already saved on disk", trailing_icon="chevron")
+        self.scan_row.clicked.connect(lambda: self.scan_requested.emit())
+        self._scroll.add(self.scan_row)
+
+        self._default_video_quality = "Ask each time"
+        self._default_audio_quality = "Ask each time"
+        self.video_quality_row = SettingRow("settings", "Default Video Quality", self._default_video_quality, trailing_icon="chevron")
+        self.video_quality_row.clicked.connect(self._pick_default_video_quality)
+        self._scroll.add(self.video_quality_row)
+
+        self.audio_quality_row = SettingRow("volume", "Default Audio Quality", self._default_audio_quality, trailing_icon="chevron")
+        self.audio_quality_row.clicked.connect(self._pick_default_audio_quality)
+        self._scroll.add(self.audio_quality_row)
+
         self.quality_note = label("", "MetaDim")
-        self.quality_note.setWordWrap(True)
-        quality_layout.addWidget(self.quality_note)
-        self._scroll.add(quality_card)
+        self.quality_note.setVisible(False)
 
         # ------------------------------------------------------- accelerators
         self._scroll.add(self._group("Accelerators"))
-        self.accel_card, self.accel_layout = card("vertical", 7, 14, "Card")
+        self.accel_card, self.accel_layout = card("vertical", 8, 16, "Card")
         self._scroll.add(self.accel_card)
 
         # -------------------------------------------------------- preferences
         self._scroll.add(self._group("Preferences"))
-        player_card, player_layout = card("horizontal", 10, 14, "Card")
-        player_col = QVBoxLayout()
-        player_col.setSpacing(2)
-        player_col.addWidget(label("Streaming Player", "SectionHeader"))
-        self.streaming_player_label = label("ARC Player (Built-in)", "Meta")
-        player_col.addWidget(self.streaming_player_label)
-        player_layout.addLayout(player_col, 1)
-        self.player_change_btn = QPushButton("Change")
-        self.player_change_btn.setObjectName("Ghost")
-        self.player_change_btn.setCursor(Qt.PointingHandCursor)
-        self.player_change_btn.clicked.connect(lambda: self.player_dialog_requested.emit())
-        player_layout.addWidget(self.player_change_btn)
-        self._scroll.add(player_card)
+        self.player_row = SettingRow("play", "Streaming Player", "ARC Player (Built-in)", trailing_icon="chevron")
+        self.player_row.clicked.connect(lambda: self.player_dialog_requested.emit())
+        self.streaming_player_label = self.player_row.subtitle_label
+        self._scroll.add(self.player_row)
 
-        pref_card, pref_layout = card("vertical", 4, 14, "Card")
-        self.notifications_check = QCheckBox("Notify me when a download finishes")
-        self.notifications_check.toggled.connect(lambda v: self.notifications_changed.emit(v))
-        self.vlc_check = QCheckBox("Prefer VLC when external streaming is selected")
-        self.vlc_check.toggled.connect(lambda v: self.prefer_vlc_changed.emit(v))
-        pref_layout.addWidget(self.notifications_check)
-        pref_layout.addWidget(self.vlc_check)
-        self._scroll.add(pref_card)
+        self.notifications_toggle = Toggle()
+        self.notifications_toggle.toggled.connect(lambda v: self.notifications_changed.emit(v))
+        self.notifications_check = self.notifications_toggle
+        self.notifications_row = SettingRow(
+            "info", "Notifications", "Notify me when a download finishes", trailing_widget=self.notifications_toggle,
+        )
+        self._scroll.add(self.notifications_row)
+
+        self.vlc_toggle = Toggle()
+        self.vlc_toggle.toggled.connect(lambda v: self.prefer_vlc_changed.emit(v))
+        self.vlc_check = self.vlc_toggle
+        self.vlc_row = SettingRow(
+            "play", "Prefer VLC", "Use VLC when external streaming is selected", trailing_widget=self.vlc_toggle,
+        )
+        self._scroll.add(self.vlc_row)
 
         # ------------------------------------------------------- integrations
         self._scroll.add(self._group("Integrations"))
-        google_card, google_layout = card("horizontal", 10, 14, "Card")
-        g_col = QVBoxLayout()
-        g_col.setSpacing(2)
-        self.google_title_lbl = label("Google Account (YouTube)", "SectionHeader")
-        self.google_sub_lbl = label("Optional \u00b7 YouTube authentication", "Meta")
-        g_col.addWidget(self.google_title_lbl)
-        g_col.addWidget(self.google_sub_lbl)
-        google_layout.addLayout(g_col, 1)
-        self.google_manage_btn = QPushButton("Configure")
-        self.google_manage_btn.setObjectName("Ghost")
-        self.google_manage_btn.setCursor(Qt.PointingHandCursor)
-        self.google_manage_btn.clicked.connect(lambda: self.google_login_requested.emit())
         self.google_disc_btn = QPushButton("Disconnect")
         self.google_disc_btn.setObjectName("Ghost")
         self.google_disc_btn.setStyleSheet(f"color: {theme.ARC_ERROR};")
         self.google_disc_btn.setCursor(Qt.PointingHandCursor)
         self.google_disc_btn.setVisible(False)
         self.google_disc_btn.clicked.connect(lambda: self.google_disconnect_requested.emit())
-        google_layout.addWidget(self.google_manage_btn)
-        google_layout.addWidget(self.google_disc_btn)
-        self._scroll.add(google_card)
 
-        tg_card, tg_layout = card("vertical", 9, 14, "Card")
+        self.google_row = SettingRow(
+            "link", "Google Account (YouTube)", "Optional \u00b7 YouTube authentication", trailing_icon="pencil",
+        )
+        self.google_row.clicked.connect(lambda: self.google_login_requested.emit())
+        self.google_title_lbl = self.google_row.title_label
+        self.google_sub_lbl = self.google_row.subtitle_label
+        self._scroll.add(self.google_row)
+        self._scroll.add(self.google_disc_btn)
+
+        tg_card, tg_layout = card("vertical", 10, 14, "Card")
         tg_head = QHBoxLayout()
+        tg_head.setSpacing(12)
+        tg_icon = QLabel()
+        tg_icon.setFixedSize(40, 40)
+        tg_icon.setAlignment(Qt.AlignCenter)
+        tg_icon.setPixmap(icons.pixmap("lock", theme.ARC_WHITE, 18))
+        tg_icon.setStyleSheet(
+            f"background-color: {theme.ARC_RAISED}; border: 1px solid {theme.ARC_BORDER_SUBTLE};"
+            f" border-radius: 12px;"
+        )
+        tg_head.addWidget(tg_icon)
         tg_head_col = QVBoxLayout()
         tg_head_col.setSpacing(2)
         self.tg_head_lbl = label("Telegram Session (MTProto)", "SectionHeader")
@@ -1197,12 +1205,22 @@ class SettingsPage(QWidget):
         self.tg_session = QLineEdit()
         self.tg_session.setPlaceholderText("Pyrogram string session")
         self.tg_session.setEchoMode(QLineEdit.Password)
-        self.reveal_check = QCheckBox("Show session")
-        self.reveal_check.toggled.connect(
-            lambda on: self.tg_session.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
         for field in (self.tg_id, self.tg_hash, self.tg_session):
             tg_layout.addWidget(field)
-        tg_layout.addWidget(self.reveal_check)
+
+        reveal_row = QHBoxLayout()
+        reveal_row.setContentsMargins(2, 2, 2, 2)
+        reveal_lbl = label("Show session", "Meta")
+        self.reveal_toggle = Toggle()
+        self.reveal_check = self.reveal_toggle
+        self.reveal_toggle.toggled.connect(
+            lambda on: self.tg_session.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password)
+        )
+        reveal_row.addWidget(reveal_lbl)
+        reveal_row.addStretch(1)
+        reveal_row.addWidget(self.reveal_toggle)
+        tg_layout.addLayout(reveal_row)
+
         self.tg_status = label("", "Meta")
         self.tg_status.setWordWrap(True)
         tg_layout.addWidget(self.tg_status)
@@ -1223,20 +1241,11 @@ class SettingsPage(QWidget):
 
         # -------------------------------------------------------------- about
         self._scroll.add(self._group("About"))
-        about_card, about_layout = card("horizontal", 10, 14, "Card")
-        about_col = QVBoxLayout()
-        about_col.setSpacing(3)
-        self.about_title_label = label("About ARC Features", "SectionHeader")
-        self.about_engine_label = label("ARC Desktop · Engine ready", "Meta")
-        about_col.addWidget(self.about_title_label)
-        about_col.addWidget(self.about_engine_label)
-        about_layout.addLayout(about_col, 1)
-        self.about_btn = QPushButton("View")
-        self.about_btn.setObjectName("Ghost")
-        self.about_btn.setCursor(Qt.PointingHandCursor)
-        self.about_btn.clicked.connect(lambda: self.about_requested.emit())
-        about_layout.addWidget(self.about_btn)
-        self._scroll.add(about_card)
+        self.about_row = SettingRow("info", "About ARC Features", "ARC Desktop \u00b7 Engine ready", trailing_icon="chevron")
+        self.about_row.clicked.connect(lambda: self.about_requested.emit())
+        self.about_title_label = self.about_row.title_label
+        self.about_engine_label = self.about_row.subtitle_label
+        self._scroll.add(self.about_row)
 
         self._scroll.add_stretch()
         self._accel_rows: list[QWidget] = []
@@ -1247,21 +1256,36 @@ class SettingsPage(QWidget):
     def _group(self, title: str) -> QWidget:
         return _group_label(title)
 
+    def _pick_default_video_quality(self) -> None:
+        opts = ["Ask each time"] + VIDEO_QUALITY_DEFAULTS
+        dlg = ChoiceListDialog("Default Video Quality", opts, self._default_video_quality, self)
+        if dlg.exec() == ChoiceListDialog.Accepted:
+            self._default_video_quality = dlg.selected_value
+            self.video_quality_row.set_subtitle(dlg.selected_value)
+            self.video_quality_changed.emit(dlg.selected_value)
+
+    def _pick_default_audio_quality(self) -> None:
+        opts = ["Ask each time"] + AUDIO_QUALITIES
+        dlg = ChoiceListDialog("Default Audio Quality", opts, self._default_audio_quality, self)
+        if dlg.exec() == ChoiceListDialog.Accepted:
+            self._default_audio_quality = dlg.selected_value
+            self.audio_quality_row.set_subtitle(dlg.selected_value)
+            self.audio_quality_changed.emit(dlg.selected_value)
+
     def set_download_path(self, path: str) -> None:
-        self.path_label.setText(path or "(not set)")
+        self.path_row.set_subtitle(path or "(not set)")
 
     def set_defaults(self, video: str, audio: str, notifications: bool, prefer_vlc: bool) -> None:
-        for combo, value in ((self.video_quality_combo, video), (self.audio_quality_combo, audio)):
-            combo.blockSignals(True)
-            index = combo.findText(value)
-            combo.setCurrentIndex(index if index >= 0 else 0)
-            combo.blockSignals(False)
-        self.notifications_check.blockSignals(True)
-        self.notifications_check.setChecked(bool(notifications))
-        self.notifications_check.blockSignals(False)
-        self.vlc_check.blockSignals(True)
-        self.vlc_check.setChecked(bool(prefer_vlc))
-        self.vlc_check.blockSignals(False)
+        self._default_video_quality = video or "Ask each time"
+        self._default_audio_quality = audio or "Ask each time"
+        self.video_quality_row.set_subtitle(self._default_video_quality)
+        self.audio_quality_row.set_subtitle(self._default_audio_quality)
+        self.notifications_toggle.blockSignals(True)
+        self.notifications_toggle.setChecked(bool(notifications))
+        self.notifications_toggle.blockSignals(False)
+        self.vlc_toggle.blockSignals(True)
+        self.vlc_toggle.setChecked(bool(prefer_vlc))
+        self.vlc_toggle.blockSignals(False)
 
     def set_environment(self, environment: dict) -> None:
         for row in self._accel_rows:
@@ -1325,7 +1349,7 @@ class SettingsPage(QWidget):
         if status is not None:
             status.setText(text)
             status.setStyleSheet(
-                f"color: {theme.ARC_ERROR if error else theme.ARC_WARNING}; font-size: 10px;"
+                f"color: {theme.ARC_ERROR if error else theme.ARC_MUTED}; font-size: 12px;"
             )
 
     def set_streaming_player_name(self, name: str) -> None:
@@ -1350,22 +1374,22 @@ class SettingsPage(QWidget):
         if connected:
             who = user or phone or "Telegram User"
             self.tg_status.setText(f"Connected as {who} (Saved on this PC).")
-            self.tg_status.setStyleSheet(f"color: {theme.ARC_SUCCESS}; font-size: 11px; font-weight: 600;")
+            self.tg_status.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 12px; font-weight: 600;")
         else:
             self.tg_status.setText("Not configured.")
-            self.tg_status.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 11px;")
+            self.tg_status.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 12px;")
 
     def set_telegram_busy(self, busy: bool) -> None:
         self.tg_test_button.setEnabled(not busy)
         self.tg_save_button.setEnabled(not busy)
         if busy:
             self.tg_status.setText("Testing connection...")
-            self.tg_status.setStyleSheet(f"color: {theme.ARC_WARNING}; font-size: 11px;")
+            self.tg_status.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 12px;")
 
     def set_telegram_result(self, ok: bool, message: str) -> None:
         self.tg_status.setText(message)
         self.tg_status.setStyleSheet(
-            f"color: {theme.ARC_SUCCESS if ok else theme.ARC_ERROR}; font-size: 11px; font-weight: 600;"
+            f"color: {theme.ARC_WHITE if ok else theme.ARC_ERROR}; font-size: 12px; font-weight: 600;"
         )
 
     def telegram_values(self) -> tuple[str, str, str]:

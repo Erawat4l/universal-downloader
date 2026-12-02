@@ -101,22 +101,22 @@ QFrame#Card {{
 }}
 QFrame#CardRaised {{
     background-color: {ARC_RAISED};
-    border: 1px solid {ARC_BORDER};
+    border: 1px solid {ARC_BORDER_SUBTLE};
     border-radius: {RADIUS_CARD}px;
 }}
-QFrame#CardClickable {{
+QFrame#CardClickable, QFrame#SettingRow {{
     background-color: {ARC_SURFACE};
     border: 1px solid {ARC_BORDER};
-    border-radius: {RADIUS_CARD}px;
+    border-radius: 18px;
 }}
-QFrame#CardClickable:hover {{
+QFrame#CardClickable:hover, QFrame#SettingRow:hover {{
     border: 1px solid #3A3A3A;
     background-color: #151515;
 }}
 QFrame#CardSelected {{
     background-color: {ARC_RAISED};
     border: 1px solid {ARC_WHITE};
-    border-radius: {RADIUS_CARD}px;
+    border-radius: 18px;
 }}
 QFrame#LogBox {{
     background-color: #070707;
@@ -362,39 +362,76 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
 
 /* -------------------------------------------------------------------- dialogs */
+QDialog {{
+    background-color: {ARC_SURFACE};
+    color: {ARC_WHITE};
+    border: 1px solid {ARC_BORDER_SUBTLE};
+}}
 QMessageBox, QFileDialog, QInputDialog {{
     background-color: {ARC_SURFACE};
 }}
 QMessageBox QLabel {{ color: {ARC_WHITE}; font-size: 13px; }}
+QTabWidget::pane {{
+    border: 1px solid {ARC_BORDER_SUBTLE};
+    border-radius: 14px;
+    background-color: {ARC_SURFACE};
+    padding: 8px;
+}}
+QTabBar::tab {{
+    background-color: {ARC_RAISED};
+    color: {ARC_MUTED};
+    border: 1px solid {ARC_BORDER};
+    border-radius: 12px;
+    padding: 7px 14px;
+    margin-right: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QTabBar::tab:selected {{
+    background-color: {ARC_WHITE};
+    color: {ARC_BLACK};
+    border-color: {ARC_WHITE};
+}}
+QTabBar::tab:hover:!selected {{
+    color: {ARC_WHITE};
+    border-color: #3A3A3A;
+}}
+QRadioButton {{
+    color: {ARC_WHITE};
+    spacing: 8px;
+}}
+QRadioButton::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border: 1px solid {ARC_MUTED};
+    background: {ARC_RAISED};
+}}
+QRadioButton::indicator:checked {{
+    background: {ARC_WHITE};
+    border: 4px solid {ARC_BLACK};
+}}
 QToolTip {{
     background-color: {ARC_RAISED};
     color: {ARC_WHITE};
-    border: 1px solid {ARC_BORDER_STRONG};
+    border: 1px solid {ARC_BORDER_SUBTLE};
     padding: 5px 8px;
-    border-radius: 6px;
+    border-radius: 8px;
 }}
-
-QCheckBox {{ color: {ARC_WHITE}; spacing: 9px; font-size: 12px; }}
-QCheckBox::indicator {{
-    width: 17px; height: 17px;
-    border-radius: 5px;
-    border: 1px solid #3A3A3A;
-    background: {ARC_RAISED};
+QSlider::groove:horizontal {{
+    height: 4px;
+    background: #2A2A2A;
+    border-radius: 2px;
 }}
-QCheckBox::indicator:checked {{ background: {ARC_WHITE}; border-color: {ARC_WHITE}; }}
+QSlider::sub-page:horizontal {{
+    background: {ARC_WHITE};
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+    background: {ARC_WHITE};
+}}
 """
-
-
-def nav_icon_glyph(label: str) -> str:
-    """Compact monochrome glyphs for the nav rail.
-
-    The APK uses Material outlined icons. Shipping a full icon font would bloat
-    the exe, so the rail uses geometric characters that render in Segoe UI on
-    every supported Windows version.
-    """
-    return {
-        "Home": "\u2302",
-        "Activity": "\u2193",
-        "Library": "\u25A4",
-        "Settings": "\u2699",
-    }.get(label, "\u25CF")
