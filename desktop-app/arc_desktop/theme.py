@@ -64,10 +64,10 @@ QPushButton#NavButton {{
     background-color: transparent;
     color: {ARC_MUTED};
     border: none;
-    border-radius: {RADIUS_BUTTON}px;
-    padding: 11px 14px;
-    text-align: left;
-    font-size: 13px;
+    border-radius: 16px;
+    padding: 8px 4px;
+    text-align: center;
+    font-size: 11px;
     font-weight: 600;
 }}
 QPushButton#NavButton:hover {{
@@ -381,9 +381,6 @@ QCheckBox::indicator {{
     background: {ARC_RAISED};
 }}
 QCheckBox::indicator:checked {{ background: {ARC_WHITE}; border-color: {ARC_WHITE}; }}
-
-QStatusBar {{ background-color: {ARC_SURFACE}; color: {ARC_MUTED}; font-size: 11px; }}
-QStatusBar::item {{ border: none; }}
 """
 
 

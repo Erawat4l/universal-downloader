@@ -21,8 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize, QPoint, QProcess, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QPolygon
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize, QPoint, QRect, QRectF, QProcess, QPropertyAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget, QGraphicsOpacityEffect,
@@ -101,8 +101,75 @@ def _nav_icon(name: str) -> QIcon:
 
     icon = QIcon()
     icon.addPixmap(render(theme.ARC_MUTED), QIcon.Normal, QIcon.Off)
+    icon.addPixmap(render(theme.ARC_WHITE), QIcon.Active, QIcon.Off)
     icon.addPixmap(render(theme.ARC_BLACK), QIcon.Normal, QIcon.On)
     return icon
+
+
+class _NavRailButton(QPushButton):
+    """Slim icon-above-label navigation rail item matching the Android bottom nav."""
+
+    def __init__(self, label_text: str, hint: str, parent=None) -> None:
+        super().__init__(label_text, parent)
+        self._label_text = label_text
+        self._nav_icon = _nav_icon(label_text)
+        self._badge_count = 0
+        self.setObjectName("NavButton")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(hint)
+        self.setFixedSize(72, 58)
+
+    def set_badge_count(self, count: int) -> None:
+        val = max(0, int(count))
+        if val != self._badge_count:
+            self._badge_count = val
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect()
+        checked = self.isChecked()
+        hovered = self.underMouse() and self.isEnabled()
+
+        if checked:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.ARC_WHITE))
+            painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 16.0, 16.0)
+        elif hovered:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.ARC_RAISED))
+            painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 16.0, 16.0)
+
+        mode = QIcon.Active if (hovered and not checked) else QIcon.Normal
+        state = QIcon.On if checked else QIcon.Off
+        pix = self._nav_icon.pixmap(QSize(20, 20), mode, state)
+        icon_x = (rect.width() - 20) // 2
+        painter.drawPixmap(icon_x, 9, pix)
+
+        text_color = QColor(theme.ARC_BLACK if checked else (theme.ARC_WHITE if hovered else theme.ARC_MUTED))
+        painter.setPen(text_color)
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        font.setWeight(QFont.DemiBold)
+        painter.setFont(font)
+        painter.drawText(QRect(2, 32, rect.width() - 4, 20), Qt.AlignCenter, self._label_text)
+
+        if self._badge_count > 0:
+            badge_txt = "9+" if self._badge_count > 9 else str(self._badge_count)
+            bw = 18 if len(badge_txt) == 1 else 24
+            bx = rect.width() - bw - 6
+            by = 5
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.ARC_BLACK if checked else theme.ARC_WHITE))
+            painter.drawRoundedRect(QRectF(bx, by, bw, 16), 8.0, 8.0)
+            painter.setPen(QColor(theme.ARC_WHITE if checked else theme.ARC_BLACK))
+            bfont = QFont(font)
+            bfont.setPixelSize(10)
+            bfont.setWeight(QFont.Bold)
+            painter.setFont(bfont)
+            painter.drawText(QRect(bx, by, bw, 16), Qt.AlignCenter, badge_txt)
 
 
 class MainWindow(QMainWindow):
@@ -111,8 +178,8 @@ class MainWindow(QMainWindow):
         self.bridge = bridge
         self.store = store
         self.setWindowTitle("Arc \u2014 Universal Downloader")
-        self.resize(1100, 760)
-        self.setMinimumSize(640, 480)
+        self.setMinimumSize(900, 600)
+        self._restore_window_geometry()
 
         self.jobs: dict[str, dict] = {}
         self.results: list[dict] = []
@@ -165,77 +232,57 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(root)
 
-        self.status_label = QLabel("Ready")
-        self.statusBar().addWidget(self.status_label)
-        self.statusBar().addPermanentWidget(self._engine_status_label())
-
         self.toast = Toast(self)
         self._wire_signals()
         self._home_context_page = self.home_page
         self._select_nav(0)
 
-    def _engine_status_label(self) -> QLabel:
-        environment = self.bridge.environment()
-        parallel = int(environment.get("parallel_connections", 1))
-        text = (f"Engine ready \u00b7 {parallel}\u00d7 connections \u00b7 {environment.get('python', '')}"
-                if environment.get("engine_ready") else "Engine unavailable")
-        widget = QLabel(text)
-        widget.setStyleSheet(f"color: {theme.ARC_MUTED}; font-size: 11px; padding-right: 10px;")
-        return widget
+    def _restore_window_geometry(self) -> None:
+        w = int(self.store.get("window_w", 0) or 0)
+        h = int(self.store.get("window_h", 0) or 0)
+        x = self.store.get("window_x", None)
+        y = self.store.get("window_y", None)
+        if w >= 900 and h >= 600:
+            self.resize(w, h)
+        else:
+            self.resize(1180, 780)
+        screen = QApplication.primaryScreen()
+        if x is not None and y is not None and screen is not None:
+            try:
+                ix, iy = int(x), int(y)
+                geom = QRect(ix, iy, self.width(), self.height())
+                visible_on_any = any(
+                    scr.availableGeometry().intersects(geom)
+                    for scr in QApplication.screens()
+                )
+                if visible_on_any:
+                    self.move(ix, iy)
+                    return
+            except (TypeError, ValueError):
+                pass
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.move(
+                avail.x() + max(0, (avail.width() - self.width()) // 2),
+                avail.y() + max(0, (avail.height() - self.height()) // 2),
+            )
 
     def _build_nav_rail(self) -> QWidget:
         rail = QWidget()
         rail.setObjectName("NavRail")
-        rail.setFixedWidth(198)
+        rail.setFixedWidth(92)
         layout = QVBoxLayout(rail)
-        layout.setContentsMargins(14, 18, 14, 18)
-        layout.setSpacing(14)
-
-        brand = QWidget()
-        brand_layout = QHBoxLayout(brand)
-        brand_layout.setContentsMargins(4, 0, 4, 0)
-        brand_layout.setSpacing(10)
-        tile = QLabel()
-        tile.setFixedSize(34, 34)
-        tile.setAlignment(Qt.AlignCenter)
-        tile.setPixmap(_nav_icon("Download").pixmap(QSize(19, 19), QIcon.Normal, QIcon.On))
-        tile.setStyleSheet(
-            f"background-color: {theme.ARC_WHITE}; color: {theme.ARC_BLACK};"
-            f" border-radius: 12px; font-size: 17px; font-weight: 800;"
-        )
-        brand_layout.addWidget(tile)
-        column = QVBoxLayout()
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        name = QLabel("ARC")
-        name.setObjectName("NavBrand")
-        subtitle = QLabel("DESKTOP")
-        subtitle.setObjectName("NavBrandSub")
-        column.addWidget(name)
-        column.addWidget(subtitle)
-        brand_layout.addLayout(column)
-        brand_layout.addStretch(1)
-        layout.addWidget(brand)
-        layout.addSpacing(4)
+        layout.setContentsMargins(10, 22, 10, 22)
+        layout.setSpacing(10)
+        layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
 
         self.nav_buttons: list[QPushButton] = []
         for index, (label_text, hint) in enumerate(NAV_ITEMS):
-            button = QPushButton(label_text)
-            button.setIcon(_nav_icon(label_text))
-            button.setIconSize(QSize(18, 18))
-            button.setObjectName("NavButton")
-            button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setToolTip(hint)
+            button = _NavRailButton(label_text, hint)
             button.clicked.connect(lambda _=False, i=index: self._select_nav(i))
-            layout.addWidget(button)
+            layout.addWidget(button, 0, Qt.AlignHCenter)
             self.nav_buttons.append(button)
         layout.addStretch(1)
-
-        version = QLabel(f"v{__version__}")
-        version.setObjectName("NavBrandSub")
-        version.setContentsMargins(6, 0, 0, 0)
-        layout.addWidget(version)
         return rail
 
     # ---------------------------------------------------------------- wiring
@@ -421,7 +468,7 @@ class MainWindow(QMainWindow):
             self.start_analysis(self.analysis_url)
 
     def set_status(self, text: str) -> None:
-        self.status_label.setText(text)
+        return None
 
     def notify(self, message: str) -> None:
         self.toast.show_message(message)
@@ -440,22 +487,16 @@ class MainWindow(QMainWindow):
             1 for j in self.jobs.values()
             if str(j.get("status")) not in ("Complete", "Failed", "Cancelled", "Paused")
         )
+        if len(self.nav_buttons) > 1 and hasattr(self.nav_buttons[1], "set_badge_count"):
+            self.nav_buttons[1].set_badge_count(running)
         if running > 0:
             self.home_page.set_status_pill(f"Downloading {running}", theme.ARC_WHITE)
-            if len(self.nav_buttons) > 1:
-                self.nav_buttons[1].setText(f"Activity ({running})")
         elif self._active_resolve_job_id:
             self.home_page.set_status_pill("Analyzing...", theme.ARC_WHITE)
-            if len(self.nav_buttons) > 1:
-                self.nav_buttons[1].setText("Activity")
         elif self._active_search_job_id:
             self.home_page.set_status_pill("Searching...", theme.ARC_WHITE)
-            if len(self.nav_buttons) > 1:
-                self.nav_buttons[1].setText("Activity")
         else:
             self.home_page.set_status_pill("Ready", theme.ARC_MUTED)
-            if len(self.nav_buttons) > 1:
-                self.nav_buttons[1].setText("Activity")
 
     # ============================================================ ANALYZE FLOW
     def analyze_input(self, raw_input: str) -> None:
@@ -1798,6 +1839,16 @@ class MainWindow(QMainWindow):
         return season, episode
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if not self.isMaximized() and not self.isMinimized():
+            self.store.update(
+                {
+                    "window_w": self.width(),
+                    "window_h": self.height(),
+                    "window_x": self.x(),
+                    "window_y": self.y(),
+                },
+                persist=False,
+            )
         for job_id, job in list(self.jobs.items()):
             if str(job.get("status")) in ("Downloading", "Paused", "Queued"):
                 self.bridge.cancel(job_id)

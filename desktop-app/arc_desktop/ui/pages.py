@@ -38,19 +38,41 @@ VIDEO_QUALITY_DEFAULTS = [
 
 
 class _ScrollPage(QScrollArea):
-    """Base: a full-height scroll area with the standard page padding."""
+    """Base: a full-height scroll area centering page content (~780px max width)."""
+
+    _CONTENT_MAX_WIDTH = 780
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._outer = QWidget()
+        outer_layout = QHBoxLayout(self._outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
         self._host = QWidget()
+        self._host.setMaximumWidth(self._CONTENT_MAX_WIDTH + 64)
+        self._host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.layout_ = QVBoxLayout(self._host)
-        self.layout_.setContentsMargins(26, 24, 26, 28)
+        self.layout_.setContentsMargins(32, 28, 32, 32)
         self.layout_.setSpacing(16)
         self.layout_.setAlignment(Qt.AlignTop)
-        self.setWidget(self._host)
+
+        outer_layout.addStretch(1)
+        outer_layout.addWidget(self._host, 100)
+        outer_layout.addStretch(1)
+        self.setWidget(self._outer)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        vp = self.viewport()
+        w = vp.width() if vp is not None else self.width()
+        if w < 900:
+            self._host.setMaximumWidth(16777215)
+        else:
+            self._host.setMaximumWidth(self._CONTENT_MAX_WIDTH + 64)
 
     def add(self, widget: QWidget) -> None:
         self.layout_.addWidget(widget)
@@ -1183,9 +1205,11 @@ class SettingsPage(QWidget):
         self._scroll.add(self._group("About"))
         about_card, about_layout = card("horizontal", 10, 14, "Card")
         about_col = QVBoxLayout()
-        about_col.setSpacing(2)
-        about_col.addWidget(label("About ARC Features", "SectionHeader"))
-        about_col.addWidget(label("What ARC Desktop can do", "Meta"))
+        about_col.setSpacing(3)
+        self.about_title_label = label("About ARC Features", "SectionHeader")
+        self.about_engine_label = label("ARC Desktop · Engine ready", "Meta")
+        about_col.addWidget(self.about_title_label)
+        about_col.addWidget(self.about_engine_label)
         about_layout.addLayout(about_col, 1)
         self.about_btn = QPushButton("View")
         self.about_btn.setObjectName("Ghost")
@@ -1264,6 +1288,13 @@ class SettingsPage(QWidget):
             self._accel_rows.append(row)
 
         self.quality_note.setText("Used automatically when available.")
+        from .. import __version__
+        py_ver = str(environment.get("python", "") or "").strip()
+        if environment.get("engine_ready"):
+            engine_text = f"v{__version__}  \u00b7  Engine ready \u00b7 {parallel}\u00d7 \u00b7 Python {py_ver}".rstrip()
+        else:
+            engine_text = f"v{__version__}  \u00b7  Engine unavailable"
+        self.about_engine_label.setText(engine_text)
 
     def set_installer_state(self, key: str, text: str, busy: bool = False, error: bool = False) -> None:
         button = self._install_buttons.get(key.lower())
