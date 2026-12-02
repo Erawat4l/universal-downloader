@@ -245,14 +245,14 @@ class ArcPlayerDialog(QDialog):
         top_layout.setSpacing(10)
 
         self.title_label = QLabel(str(self.target.get("title") or "ARC Player"))
-        self.title_label.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 14px; font-weight: 700;")
+        self.title_label.setStyleSheet(f"color: {theme.ARC_WHITE}; font-size: 15px; font-weight: 600;")
         top_layout.addWidget(self.title_label, 1)
 
         self.status_badge = QLabel("Buffering...")
         self.status_badge.setStyleSheet(
             f"background-color: {theme.ARC_RAISED}; color: {theme.ARC_MUTED};"
             f" border: 1px solid {theme.ARC_BORDER_STRONG}; border-radius: 10px;"
-            f" padding: 4px 10px; font-size: 11px; font-weight: 600;"
+            f" padding: 4px 10px; font-size: 12px; font-weight: 600;"
         )
         top_layout.addWidget(self.status_badge)
 

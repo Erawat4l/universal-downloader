@@ -67,7 +67,7 @@ QPushButton#NavButton {{
     border-radius: 16px;
     padding: 8px 4px;
     text-align: center;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
 }}
 QPushButton#NavButton:hover {{
@@ -84,14 +84,13 @@ QPushButton#NavButton:disabled {{
 
 QLabel#NavBrand {{
     color: {ARC_WHITE};
-    font-size: 17px;
-    font-weight: 800;
-    letter-spacing: 1px;
+    font-size: 16px;
+    font-weight: 700;
 }}
 QLabel#NavBrandSub {{
     color: {ARC_SUBTLE};
-    font-size: 10px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 500;
 }}
 
 /* ------------------------------------------------------------------ surfaces */
@@ -147,40 +146,42 @@ QFrame#Divider {{
 QLabel#ScreenTitle {{
     color: {ARC_WHITE};
     font-size: 24px;
-    font-weight: 800;
+    font-weight: 700;
 }}
 QLabel#ScreenSubtitle {{
     color: {ARC_MUTED};
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 400;
 }}
 QLabel#SectionHeader {{
     color: {ARC_WHITE};
-    font-size: 14px;
-    font-weight: 700;
+    font-size: 15px;
+    font-weight: 600;
 }}
 QLabel#Meta {{
     color: {ARC_MUTED};
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 400;
 }}
 QLabel#MetaDim {{
     color: {ARC_SUBTLE};
-    font-size: 10px;
+    font-size: 12px;
+    font-weight: 400;
 }}
 QLabel#Badge {{
     color: {ARC_MUTED};
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.6px;
+    font-size: 12px;
+    font-weight: 600;
 }}
 QLabel#LogText {{
-    color: #AAAAAA;
+    color: {ARC_MUTED};
     font-family: {MONO_FAMILY};
-    font-size: 11px;
+    font-size: 12px;
 }}
 QLabel#LogStep {{
-    color: #D4D4D4;
+    color: {ARC_WHITE};
     font-family: {MONO_FAMILY};
-    font-size: 11px;
+    font-size: 12px;
 }}
 QLabel#ErrorText {{
     color: {ARC_ERROR};
@@ -213,7 +214,7 @@ QLineEdit:disabled, QComboBox:disabled {{
 }}
 QPlainTextEdit, QTextEdit {{
     font-family: {MONO_FAMILY};
-    font-size: 11px;
+    font-size: 12px;
 }}
 
 QComboBox::drop-down {{
@@ -258,8 +259,8 @@ QPushButton#Primary {{
     border: none;
     border-radius: 15px;
     padding: 13px 18px;
-    font-size: 14px;
-    font-weight: 800;
+    font-size: 13px;
+    font-weight: 700;
 }}
 QPushButton#Primary:hover {{ background-color: #FFFFFF; }}
 QPushButton#Primary:pressed {{ background-color: #DDDDDD; }}
@@ -271,8 +272,8 @@ QPushButton#Outlined {{
     border: 1px solid {ARC_BORDER_SUBTLE};
     border-radius: 15px;
     padding: 13px 18px;
-    font-size: 14px;
-    font-weight: 700;
+    font-size: 13px;
+    font-weight: 600;
 }}
 QPushButton#Outlined:hover {{ background-color: #151515; border-color: #3E3E3E; }}
 QPushButton#Outlined:pressed {{ background-color: #1E1E1E; }}
@@ -284,7 +285,7 @@ QPushButton#InputTag {{
     border: 1px solid #303030;
     border-radius: 9px;
     padding: 5px 10px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
 }}
 QPushButton#InputTag:hover {{ color: {ARC_WHITE}; background-color: #2B2B2B; border-color: #424242; }}
@@ -306,14 +307,14 @@ QPushButton#Chip {{
     border-radius: {RADIUS_CHIP}px;
     padding: 7px 15px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 QPushButton#Chip:hover {{ color: {ARC_WHITE}; border-color: #3A3A3A; }}
 QPushButton#Chip:checked {{
     background-color: {ARC_CHIP_SELECTED_BG};
     color: {ARC_BLACK};
     border-color: {ARC_CHIP_SELECTED_BG};
-    font-weight: 800;
+    font-weight: 600;
 }}
 
 /* ------------------------------------------------------------------ progress */

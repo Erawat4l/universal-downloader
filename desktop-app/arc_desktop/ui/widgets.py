@@ -394,7 +394,7 @@ class ThinkingCard(QFrame):
         text_column.setContentsMargins(0, 0, 0, 0)
         text_column.setSpacing(2)
         self.title_label = label("Ready", "SectionHeader")
-        self.title_label.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {theme.ARC_WHITE};")
+        self.title_label.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {theme.ARC_WHITE};")
         self.detail_label = label("", "Meta")
         text_column.addWidget(self.title_label)
         text_column.addWidget(self.detail_label)
@@ -403,7 +403,7 @@ class ThinkingCard(QFrame):
         self.retry_button = QPushButton("Retry")
         self.retry_button.setObjectName("Primary")
         self.retry_button.setCursor(Qt.PointingHandCursor)
-        self.retry_button.setStyleSheet("padding: 5px 12px; font-size: 11px; border-radius: 10px;")
+        self.retry_button.setStyleSheet("padding: 5px 12px; font-size: 12px; font-weight: 600; border-radius: 10px;")
         self.retry_button.clicked.connect(lambda: self.retry_clicked.emit())
         self.retry_button.setVisible(False)
         header_layout.addWidget(self.retry_button)
@@ -435,7 +435,7 @@ class ThinkingCard(QFrame):
         caption = QLabel("Execution Process Trace")
         caption.setStyleSheet(
             f"color: {theme.ARC_MUTED}; font-family: {theme.MONO_FAMILY};"
-            f" font-size: 10px; font-weight: 700;"
+            f" font-size: 12px; font-weight: 600;"
         )
         log_header.addWidget(caption)
         log_header.addStretch(1)
@@ -506,7 +506,7 @@ class ThinkingCard(QFrame):
             self.icon_tile.setText("\u2715")
             self.icon_tile.setStyleSheet(
                 f"background-color: #2A1616; border: 1px solid #4A2424; border-radius: 13px;"
-                f" color: {theme.ARC_ERROR}; font-size: 12px; font-weight: 800;"
+                f" color: {theme.ARC_ERROR}; font-size: 12px; font-weight: 700;"
             )
         else:
             step_word = "step" if len(self._steps) == 1 else "steps"
@@ -517,7 +517,7 @@ class ThinkingCard(QFrame):
             self.icon_tile.setText("\u2713")
             self.icon_tile.setStyleSheet(
                 f"background-color: #16281A; border: 1px solid #26482D; border-radius: 13px;"
-                f" color: {theme.ARC_SUCCESS}; font-size: 12px; font-weight: 800;"
+                f" color: {theme.ARC_SUCCESS}; font-size: 12px; font-weight: 700;"
             )
         self.log_dot.setStyleSheet(f"background-color: {accent}; border-radius: 4px;")
         self.copy_button.setVisible(bool(self._logs.strip()))
@@ -577,7 +577,7 @@ class JobCard(QFrame):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(3)
         self.title_label = QLabel(str(job.get("title", "Download")))
-        self.title_label.setStyleSheet("font-size: 14px; font-weight: 700;")
+        self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.title_label.setMinimumWidth(0)
         self.detail_label = label(str(job.get("detail", "")), "Meta")
         self.detail_label.setWordWrap(True)
@@ -756,7 +756,7 @@ class LibraryCard(QFrame):
         column.setSpacing(3)
         self._full_title = str(entry.get("title", "File"))
         self.title_label = QLabel(self._full_title)
-        self.title_label.setStyleSheet("font-size: 14px; font-weight: 700;")
+        self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.title_label.setWordWrap(False)
         self.title_label.setMinimumWidth(0)
         self.meta_label = label(str(entry.get("detail", "")), "Meta")

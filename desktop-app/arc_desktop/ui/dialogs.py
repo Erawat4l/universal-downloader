@@ -47,7 +47,7 @@ class SeriesDownloadDialog(QDialog):
         layout.setSpacing(12)
 
         head = QLabel(title or "TV Series")
-        head.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {theme.ARC_WHITE};")
+        head.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {theme.ARC_WHITE};")
         head.setWordWrap(True)
         layout.addWidget(head)
 
@@ -196,7 +196,7 @@ class AboutFeaturesDialog(QDialog):
         layout.setSpacing(10)
 
         head = QLabel(f"ARC Desktop v{version}")
-        head.setStyleSheet("font-size: 17px; font-weight: 800;")
+        head.setStyleSheet("font-size: 15px; font-weight: 700;")
         layout.addWidget(head)
 
         sub = QLabel("Core features:")

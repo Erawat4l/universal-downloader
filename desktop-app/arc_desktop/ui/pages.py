@@ -300,7 +300,7 @@ class SearchPage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(2)
         self.title_label = label("Search Results", "ScreenTitle")
-        self.title_label.setStyleSheet("font-size: 21px; font-weight: 800;")
+        self.title_label.setStyleSheet("font-size: 24px; font-weight: 700;")
         self.query_label = label("", "Meta")
         column.addWidget(self.title_label)
         column.addWidget(self.query_label)
@@ -354,7 +354,7 @@ class SearchPage(QWidget):
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(2)
             name = QLabel(str(hit.get("title", "Untitled")))
-            name.setStyleSheet("font-size: 14px; font-weight: 700;")
+            name.setStyleSheet("font-size: 15px; font-weight: 600;")
             name.setWordWrap(True)
             hit_url = str(hit.get("url", "") or "").lower()
             hit_src = str(hit.get("source", "") or "").strip()
@@ -468,7 +468,7 @@ class AnalysisPage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(2)
         self.title_label = label("Review", "ScreenTitle")
-        self.title_label.setStyleSheet("font-size: 21px; font-weight: 800;")
+        self.title_label.setStyleSheet("font-size: 24px; font-weight: 700;")
         self.subtitle_label = label("Choose quality and action.", "Meta")
         column.addWidget(self.title_label)
         column.addWidget(self.subtitle_label)
@@ -516,7 +516,7 @@ class AnalysisPage(QWidget):
         info.setSpacing(5)
         self.badge_label = label("MEDIA", "Badge")
         self.name_label = QLabel("Resolving link...")
-        self.name_label.setStyleSheet("font-size: 18px; font-weight: 800;")
+        self.name_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.name_label.setWordWrap(True)
         self.detail_label = label("", "Meta")
         info.addWidget(self.badge_label)
@@ -1272,7 +1272,7 @@ class SettingsPage(QWidget):
 
         parallel = int(environment.get("parallel_connections", 1))
         headline = QLabel(f"{parallel}\u00d7 connections")
-        headline.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {theme.ARC_WHITE};")
+        headline.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {theme.ARC_WHITE};")
         self.accel_layout.insertWidget(0, headline)
         self._accel_rows.append(headline)
 
@@ -1382,9 +1382,9 @@ class SettingsPage(QWidget):
 
 
 def _group_label(title: str) -> QWidget:
-    widget = QLabel(title.upper())
+    widget = QLabel(title)
     widget.setStyleSheet(
-        f"color: {theme.ARC_MUTED}; font-size: 10px; font-weight: 800; letter-spacing: 0.8px;"
+        f"color: {theme.ARC_MUTED}; font-size: 12px; font-weight: 600;"
     )
     widget.setContentsMargins(2, 12, 0, 0)
     return widget
