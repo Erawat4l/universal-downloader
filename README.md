@@ -136,7 +136,7 @@ The terminal side (`dl` with no arguments):
 
 ### Android (direct APK)
 
-1. Download the latest `ARC.apk` from the repository's **Releases** page.
+1. Download `Arc.apk` from the repository's **Releases** page.
 2. Open it. Android asks once to **allow installs from this source**; allow it.
 3. On first launch grant **notifications** and **media access**, and the **all files** switch if you want downloads in the public `Downloads` folder.
 4. **ARC Player** is built in; optionally install **VLC** (`org.videolan.vlc`) if you prefer streaming in an external player.
@@ -187,7 +187,7 @@ The wrapper makes `dl` always run inside the virtualenv. Debian and Ubuntu refus
 wsl --install -d Ubuntu
 ```
 
-**ARC.exe** (desktop app): download `ARC.exe` from **Releases**, or from a checkout run `desktop-app\build.bat`. It creates a venv, installs the
+**ARC.exe** (desktop app): from a checkout, run `desktop-app\build.bat` (or trigger `.github/workflows/build-windows-exe.yml`). It creates a venv, installs the
 dependencies, runs a headless UI self-test and freezes `dist\ARC.exe`.
 
 **Native PowerShell** for the CLI:
@@ -385,7 +385,7 @@ universal-downloader/
 ├── tests/                    # engine and desktop-core tests
 ├── desktop-app/              # PySide6 desktop UI and PyInstaller ARC.exe build
 └── android-app/
-    ├── tools/build_android.py        # finds JDK/SDK/Gradle, builds ARC.apk & numbered APKs
+    ├── tools/build_android.py        # finds JDK/SDK/Gradle and builds the APK
     ├── python-vendor/pyaes/          # vendored pure-Python AES
     └── app/src/main/
         ├── AndroidManifest.xml
