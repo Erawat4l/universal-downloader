@@ -1,0 +1,157 @@
+name: Build Android APK
+
+# Builds ARC.apk from dl.py and android-app/ using Gradle + Chaquopy and
+# publishes it as a GitHub Actions artifact (and Release asset on v* tags).
+#
+# Trigger manually from anywhere (including Termux) with:
+#   gh workflow run build-android-apk.yml
+# and download the latest APK with:
+#   gh run download -n arc-android-apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version name shown in app"
+        required: false
+        default: "ARC"
+  push:
+    branches: ["main"]
+    paths:
+      - "dl.py"
+      - "igl.py"
+      - "android-app/**"
+      - "tests/test_desktop_core.py"
+      - ".github/workflows/build-android-apk.yml"
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "dl.py"
+      - "igl.py"
+      - "android-app/**"
+      - "tests/test_desktop_core.py"
+      - ".github/workflows/build-android-apk.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify engine and sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install core test runtime deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install yt-dlp requests beautifulsoup4
+
+      - name: Byte-compile Python engine
+        run: python -m py_compile dl.py igl.py
+
+      - name: Run desktop & engine core tests
+        run: python tests/test_desktop_core.py
+
+  build:
+    name: Build ARC.apk
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.12 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure Android SDK 35 & Build Tools 35.0.0
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Cache Gradle & Chaquopy packages
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Sync dl.py engine into Android project
+        run: |
+          cp dl.py android-app/app/src/main/python/dl.py
+          chmod +x android-app/gradlew
+
+      - name: Build ARC.apk (assembleDebug)
+        working-directory: android-app
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_NUM="${{ github.run_number }}"
+          VERSION_CODE="$((1000 + BUILD_NUM))"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            VER_NAME="${{ github.event.inputs.version_name || 'ARC' }}"
+          fi
+          ./gradlew --no-daemon assembleDebug \
+            -PVERSION_NAME="${VER_NAME}" \
+            -PVERSION_CODE="${VERSION_CODE}" \
+            -PBUILD_NUMBER="${BUILD_NUM}" \
+            -PSOURCE_COMMIT="${SHORT_SHA}" \
+            -PCHAQUOPY_PYTHON_VERSION=3.12
+
+      - name: Prepare ARC.apk artifact
+        run: |
+          mkdir -p dist
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/ARC.apk
+          ls -lh dist/ARC.apk
+
+      - name: Upload ARC.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arc-android-apk
+          path: dist/ARC.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish Android release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download ARC.apk artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: arc-android-apk
+          path: artifacts
+
+      - name: Upload ARC.apk to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          if gh release view "$tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/ARC.apk --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$tag" artifacts/ARC.apk \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Arc ${tag}" \
+              --notes "Android APK build for ${tag}."
+          fi
