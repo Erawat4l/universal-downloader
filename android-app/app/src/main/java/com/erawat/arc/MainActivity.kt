@@ -1179,6 +1179,182 @@ private fun prioritizeAudioTracks(tracks: List<AudioChoice>): List<AudioChoice> 
 }
 
 
+private data class ArcReleaseUpdateInfo(
+    val versionCode: Int,
+    val buildNumber: Int,
+    val versionName: String,
+    val commit: String,
+    val apkUrl: String,
+    val sizeBytes: Long,
+)
+
+private const val ARC_UPDATE_VERSION_JSON_URL =
+    "https://github.com/Erawat4l/universal-downloader/releases/download/latest/arc-version.json"
+private const val ARC_UPDATE_RELEASE_API_URL =
+    "https://api.github.com/repos/Erawat4l/universal-downloader/releases/tags/latest"
+
+private fun openHttpFollowingRedirects(
+    urlStr: String,
+    acceptHeader: String = "*/*",
+): HttpURLConnection {
+    var currentUrl = urlStr
+    var hops = 0
+    while (hops < 8) {
+        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 10_000
+            readTimeout = 25_000
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "ARC-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("Accept", acceptHeader)
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        val code = conn.responseCode
+        if (code in listOf(
+                HttpURLConnection.HTTP_MOVED_PERM,
+                HttpURLConnection.HTTP_MOVED_TEMP,
+                HttpURLConnection.HTTP_SEE_OTHER,
+                307,
+                308,
+            )
+        ) {
+            val location = conn.getHeaderField("Location").orEmpty().trim()
+            conn.disconnect()
+            if (location.isBlank()) throw IllegalStateException("Redirect missing Location header")
+            currentUrl = URL(URL(currentUrl), location).toString()
+            hops++
+            continue
+        }
+        return conn
+    }
+    throw IllegalStateException("Too many redirects while fetching update")
+}
+
+private fun cachedUpdateApkFile(context: Context, info: ArcReleaseUpdateInfo): File {
+    val dir = File(context.cacheDir, "arc_updates").apply { mkdirs() }
+    return File(dir, "ARC-${info.versionCode.coerceAtLeast(1)}.apk")
+}
+
+private fun isCachedUpdateApkReady(context: Context, info: ArcReleaseUpdateInfo): Boolean {
+    val apkFile = cachedUpdateApkFile(context, info)
+    if (!apkFile.exists() || apkFile.length() < 1_000_000L) return false
+    return info.sizeBytes <= 0L || apkFile.length() == info.sizeBytes
+}
+
+private fun cleanupStaleUpdateApks(context: Context) {
+    val dir = File(context.cacheDir, "arc_updates")
+    if (!dir.exists() || !dir.isDirectory) return
+    val files = dir.listFiles() ?: return
+    for (f in files) {
+        if (f.name.endsWith(".part")) {
+            runCatching { f.delete() }
+            continue
+        }
+        val verMatch = Regex("""ARC-(\d+)\.apk""").find(f.name)
+        val cachedVer = verMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        if (cachedVer <= 0 || cachedVer <= BuildConfig.VERSION_CODE) {
+            runCatching { f.delete() }
+        }
+    }
+}
+
+private fun isRemoteArcBuildNewer(info: ArcReleaseUpdateInfo): Boolean {
+    if (info.apkUrl.isBlank()) return false
+    val remoteCode = info.versionCode
+    val remoteCommit = info.commit.trim()
+    val localCode = BuildConfig.VERSION_CODE
+    val localCommit = BuildConfig.SOURCE_COMMIT.trim()
+    if (remoteCode > localCode) return true
+    if (remoteCommit.isNotBlank() &&
+        !remoteCommit.equals("dev", ignoreCase = true) &&
+        !localCommit.equals("dev", ignoreCase = true) &&
+        !localCommit.equals(remoteCommit, ignoreCase = true) &&
+        remoteCode >= localCode
+    ) {
+        return true
+    }
+    return false
+}
+
+private fun fetchLatestArcRelease(): ArcReleaseUpdateInfo? {
+    // 1. Direct CDN-served release asset JSON (fast & unthrottled)
+    runCatching {
+        val bustUrl = "$ARC_UPDATE_VERSION_JSON_URL?t=${System.currentTimeMillis()}"
+        val conn = openHttpFollowingRedirects(bustUrl, acceptHeader = "application/json")
+        try {
+            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val obj = JSONObject(body)
+                val info = ArcReleaseUpdateInfo(
+                    versionCode = obj.optInt("version_code", 0),
+                    buildNumber = obj.optInt("build_number", 0),
+                    versionName = obj.optString("version_name", "ARC"),
+                    commit = obj.optString("commit", ""),
+                    apkUrl = obj.optString("apk_url", ""),
+                    sizeBytes = obj.optLong("size_bytes", 0L),
+                )
+                return if (isRemoteArcBuildNewer(info)) info else null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // 2. Fallback to GitHub Releases REST API (handles releases without arc-version.json)
+    return runCatching {
+        val conn = openHttpFollowingRedirects(
+            ARC_UPDATE_RELEASE_API_URL,
+            acceptHeader = "application/vnd.github+json",
+        )
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val rel = JSONObject(body)
+            val assets = rel.optJSONArray("assets") ?: return@runCatching null
+            var apkUrl = ""
+            var sizeBytes = 0L
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val name = a.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = a.optString("browser_download_url", "")
+                    sizeBytes = a.optLong("size", 0L)
+                    if (name.equals("ARC.apk", ignoreCase = false)) break
+                }
+            }
+            if (apkUrl.isBlank()) return@runCatching null
+            val notes = rel.optString("body", "")
+            val codeMatch = Regex("""versionCode\s+(\d+)""").find(notes)
+            val buildMatch = Regex("""Build:\s*#(\d+)""").find(notes)
+            val commitMatch = Regex("""Commit:\s*`?([0-9a-fA-F]{6,12})`?""").find(notes)
+            val info = ArcReleaseUpdateInfo(
+                versionCode = codeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: (BuildConfig.VERSION_CODE + 1),
+                buildNumber = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
+                versionName = rel.optString("name", "ARC"),
+                commit = commitMatch?.groupValues?.getOrNull(1).orEmpty(),
+                apkUrl = apkUrl,
+                sizeBytes = sizeBytes,
+            )
+            if (isRemoteArcBuildNewer(info)) info else null
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
+private fun launchApkUpdateInstaller(context: Context, apkFile: File): Boolean {
+    return runCatching {
+        val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.provider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
 @Composable
 private fun ArcApp(
     sharedUrl: String? = null,
@@ -1301,6 +1477,171 @@ private fun ArcApp(
     var onboardingStep by rememberSaveable { mutableIntStateOf(nextOnboardingStepAfter(0)) }
     var awaitingAllFilesReturn by rememberSaveable { mutableStateOf(false) }
 
+    var availableAppUpdate by remember { mutableStateOf<ArcReleaseUpdateInfo?>(null) }
+    var updateDialogDismissed by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var isUpdateDownloaded by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var updateDownloadedBytes by remember { mutableLongStateOf(0L) }
+    var updateTotalBytes by remember { mutableLongStateOf(0L) }
+    var updateErrorText by remember { mutableStateOf<String?>(null) }
+    var needsInstallPermissionPrompt by remember { mutableStateOf(false) }
+    var pendingInstallAfterPerm by remember { mutableStateOf(false) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+    var updateInstallTriggeredAfterDownload by remember { mutableStateOf(false) }
+
+    fun triggerApkInstallOrPermission(info: ArcReleaseUpdateInfo) {
+        val apkFile = cachedUpdateApkFile(context, info)
+        if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
+            isUpdateDownloaded = false
+            updateErrorText = "Downloaded APK missing or incomplete."
+            return
+        }
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        if (!canInstall) {
+            needsInstallPermissionPrompt = true
+            pendingInstallAfterPerm = false
+            return
+        }
+        needsInstallPermissionPrompt = false
+        pendingInstallAfterPerm = false
+        if (!launchApkUpdateInstaller(context, apkFile)) {
+            updateErrorText = "Unable to launch package installer."
+        }
+    }
+
+    fun startUpdateDownload(info: ArcReleaseUpdateInfo, autoInstallOnReady: Boolean = false) {
+        if (isCachedUpdateApkReady(context, info)) {
+            val f = cachedUpdateApkFile(context, info)
+            isDownloadingUpdate = false
+            isUpdateDownloaded = true
+            updateDownloadProgress = 1f
+            updateDownloadedBytes = f.length()
+            updateTotalBytes = if (info.sizeBytes > 0L) info.sizeBytes else f.length()
+            updateErrorText = null
+            if (autoInstallOnReady) {
+                triggerApkInstallOrPermission(info)
+            }
+            return
+        }
+        if (isDownloadingUpdate) {
+            if (autoInstallOnReady) updateInstallTriggeredAfterDownload = true
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateInstallTriggeredAfterDownload = autoInstallOnReady
+        isDownloadingUpdate = true
+        isUpdateDownloaded = false
+        updateErrorText = null
+        updateDownloadProgress = 0f
+        updateDownloadedBytes = 0L
+        updateTotalBytes = info.sizeBytes
+
+        updateDownloadJob = scope.launch(Dispatchers.IO) {
+            val destFile = cachedUpdateApkFile(context, info)
+            val partFile = File(destFile.parentFile, "${destFile.name}.part")
+            val resultErr = runCatching {
+                val conn = openHttpFollowingRedirects(info.apkUrl)
+                try {
+                    if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                        throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
+                    }
+                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.sizeBytes
+                    withContext(Dispatchers.Main) { updateTotalBytes = total }
+                    conn.inputStream.use { input ->
+                        partFile.outputStream().use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            var copied = 0L
+                            var lastUiMs = 0L
+                            while (isActive) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                out.write(buf, 0, n)
+                                copied += n
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                if (nowMs - lastUiMs >= 120L || (total > 0L && copied >= total)) {
+                                    lastUiMs = nowMs
+                                    val frac = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                    withContext(Dispatchers.Main) {
+                                        updateDownloadedBytes = copied
+                                        updateDownloadProgress = frac
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                if (!isActive) {
+                    throw java.util.concurrent.CancellationException("Update download cancelled")
+                }
+                if (partFile.length() < 1_000_000L) {
+                    runCatching { partFile.delete() }
+                    throw IllegalStateException("Downloaded APK is incomplete")
+                }
+                if (destFile.exists()) runCatching { destFile.delete() }
+                if (!partFile.renameTo(destFile)) {
+                    partFile.copyTo(destFile, overwrite = true)
+                    runCatching { partFile.delete() }
+                }
+                null
+            }.exceptionOrNull()
+
+            if (resultErr is java.util.concurrent.CancellationException || !isActive) {
+                runCatching { partFile.delete() }
+                withContext(Dispatchers.Main) { isDownloadingUpdate = false }
+                return@launch
+            }
+
+            withContext(Dispatchers.Main) {
+                isDownloadingUpdate = false
+                if (resultErr != null) {
+                    isUpdateDownloaded = false
+                    updateErrorText = resultErr.message ?: "Failed to download update."
+                } else {
+                    isUpdateDownloaded = true
+                    updateDownloadProgress = 1f
+                    updateDownloadedBytes = destFile.length()
+                    if (updateTotalBytes <= 0L) updateTotalBytes = destFile.length()
+                    updateErrorText = null
+                    if (updateInstallTriggeredAfterDownload) {
+                        updateInstallTriggeredAfterDownload = false
+                        triggerApkInstallOrPermission(info)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { cleanupStaleUpdateApks(context) }
+        }
+        val latest = withContext(Dispatchers.IO) { fetchLatestArcRelease() }
+        if (latest != null && !updateDialogDismissed) {
+            availableAppUpdate = latest
+            updateTotalBytes = latest.sizeBytes
+            startUpdateDownload(latest, autoInstallOnReady = false)
+        }
+    }
+
+    val installUnknownAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            val info = availableAppUpdate
+            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+            if (granted && info != null) {
+                pendingInstallAfterPerm = false
+                needsInstallPermissionPrompt = false
+                triggerApkInstallOrPermission(info)
+            } else if (!granted) {
+                pendingInstallAfterPerm = false
+                needsInstallPermissionPrompt = true
+            }
+        }
+    )
+
     DisposableEffect(Unit) {
         MainActivity.onResumeCallback = {
             isBatteryExempt = isIgnoringBatteryOptimizations(context)
@@ -1308,6 +1649,11 @@ private fun ArcApp(
                 awaitingAllFilesReturn = false
                 preferences.edit().putBoolean("onboarding_perm_storage_v4", true).apply()
                 onboardingStep = nextOnboardingStepAfter(2)
+            }
+            if (pendingInstallAfterPerm && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())) {
+                pendingInstallAfterPerm = false
+                needsInstallPermissionPrompt = false
+                availableAppUpdate?.let { triggerApkInstallOrPermission(it) }
             }
         }
         onDispose {
@@ -3697,6 +4043,54 @@ private fun ArcApp(
                 )
             }
 
+            val activeUpdate = availableAppUpdate
+            if (!splashOverlayVisible &&
+                onboardingStep == 0 &&
+                inAppPlayerTarget == null &&
+                activeUpdate != null &&
+                !updateDialogDismissed
+            ) {
+                ArcUpdateDialog(
+                    info = activeUpdate,
+                    isDownloading = isDownloadingUpdate,
+                    isDownloaded = isUpdateDownloaded,
+                    progress = updateDownloadProgress,
+                    downloadedBytes = updateDownloadedBytes,
+                    totalBytes = updateTotalBytes,
+                    needsInstallPerm = needsInstallPermissionPrompt,
+                    errorText = updateErrorText,
+                    onUpdateClick = {
+                        when {
+                            needsInstallPermissionPrompt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                                pendingInstallAfterPerm = true
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                installUnknownAppsLauncher.launch(permIntent)
+                            }
+                            isUpdateDownloaded -> {
+                                triggerApkInstallOrPermission(activeUpdate)
+                            }
+                            isDownloadingUpdate -> {
+                                updateInstallTriggeredAfterDownload = true
+                            }
+                            else -> {
+                                startUpdateDownload(activeUpdate, autoInstallOnReady = true)
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        updateDialogDismissed = true
+                        updateInstallTriggeredAfterDownload = false
+                        if (isDownloadingUpdate) {
+                            updateDownloadJob?.cancel()
+                            isDownloadingUpdate = false
+                        }
+                    },
+                )
+            }
+
             // Google Account Info Dialog
             if (showGoogleInfoDialog) {
                 GoogleAccountInfoDialog(
@@ -5446,6 +5840,120 @@ private fun AboutFeaturesDialog(onDismiss: () -> Unit) {
                 Text("Done", fontWeight = FontWeight.Bold)
             }
         }
+    )
+}
+
+@Composable
+private fun ArcUpdateDialog(
+    info: ArcReleaseUpdateInfo,
+    isDownloading: Boolean,
+    isDownloaded: Boolean,
+    progress: Float,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    needsInstallPerm: Boolean,
+    errorText: String?,
+    onUpdateClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    fun fmtMb(bytes: Long): String {
+        if (bytes <= 0L) return "--"
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    val titleText = when {
+        needsInstallPerm -> "Allow App Installs"
+        isDownloaded -> "Update Ready"
+        isDownloading -> "Updating ARC"
+        errorText != null -> "Update Failed"
+        else -> "Update Available"
+    }
+
+    val bodyText = when {
+        needsInstallPerm ->
+            "Allow ARC to install unknown apps in system settings, then return to update ARC.apk."
+        errorText != null ->
+            errorText
+        isDownloaded ->
+            "The latest ARC.apk${if (info.commit.isNotBlank()) " (${info.commit})" else ""} has been downloaded. Tap Update to install it now."
+        isDownloading ->
+            "Automatically downloading the latest ARC.apk${if (info.commit.isNotBlank()) " (${info.commit})" else ""}..."
+        else ->
+            "A newer version of ARC${if (info.commit.isNotBlank()) " (${info.commit})" else ""} is available."
+    }
+
+    val primaryLabel = when {
+        needsInstallPerm -> "Grant Permission"
+        isDownloaded -> "Update App"
+        isDownloading -> "Preparing..."
+        errorText != null -> "Retry Download"
+        else -> "Update"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ArcSurface,
+        titleContentColor = ArcWhite,
+        textContentColor = ArcWhite,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(titleText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(bodyText, color = ArcMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                if (isDownloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = ArcWhite,
+                                trackColor = ArcRaised,
+                            )
+                            Text(
+                                "${(progress * 100f).toInt()}% · ${fmtMb(downloadedBytes)} / ${fmtMb(totalBytes)}",
+                                color = ArcMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = ArcWhite,
+                                trackColor = ArcRaised,
+                            )
+                            Text(
+                                "${fmtMb(downloadedBytes)} downloaded",
+                                color = ArcMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onUpdateClick,
+                enabled = !isDownloading || needsInstallPerm || errorText != null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ArcWhite,
+                    contentColor = ArcBlack,
+                    disabledContainerColor = ArcRaised,
+                    disabledContentColor = ArcMuted,
+                ),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(primaryLabel, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Later", color = ArcMuted)
+            }
+        },
     )
 }
 
