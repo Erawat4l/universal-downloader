@@ -1440,6 +1440,27 @@ def get_aria2c_binary():
 
     return "aria2c"
 
+def _get_aria2c_cert_flags():
+    try:
+        import certifi
+        ca_path = certifi.where()
+        if ca_path and os.path.isfile(ca_path):
+            return [f"--ca-certificate={ca_path}", "--check-certificate=true"]
+    except Exception:
+        pass
+    if sys.platform == "android" or os.path.exists("/system/bin"):
+        return ["--check-certificate=false"]
+    return []
+
+def _resolve_aria2c_executable():
+    cand = get_aria2c_binary()
+    if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        return cand
+    w = shutil.which(cand or "aria2c")
+    if w and os.path.isfile(w) and os.access(w, os.X_OK):
+        return w
+    return None
+
 def cancel_download(job_id):
     if job_id:
         j_str = str(job_id)
@@ -1556,10 +1577,17 @@ YTDLP_PROGRESS_REGEX = re.compile(
     r'\[download\]\s+([\d\.]+)%\s+of\s+~?\s*([\d\.]+\s*[A-Za-z]+)\s+at\s+([\d\.]+\s*[A-Za-z]+/s)\s+ETA\s+([\d:]+)'
 )
 
-def _process_progress_line(line, job_id=None):
+def _process_progress_line(line, job_id=None, batch_info=None):
     line = line.strip()
     if not line:
         return
+
+    def _scale_pct(p):
+        if batch_info:
+            b_idx, b_tot = batch_info
+            if b_tot > 0:
+                return round(((b_idx - 1) / b_tot) * 100.0 + (p / b_tot), 1)
+        return p
 
     # 1. Parse multi-threaded aria2c progress line
     m_aria = ARIA_PROGRESS_REGEX.search(line)
@@ -1567,10 +1595,11 @@ def _process_progress_line(line, job_id=None):
         try:
             downloaded = m_aria.group(1)
             total = m_aria.group(2)
-            pct = float(m_aria.group(3))
+            pct = _scale_pct(float(m_aria.group(3)))
             spd = m_aria.group(4) or "--"
             eta = m_aria.group(5) or "--"
-            render_download_progress(pct, total_str=f"{downloaded}/{total}", speed_str=spd, eta_str=eta, job_id=job_id)
+            dl_label = f"Ep {batch_info[0]}/{batch_info[1]}" if batch_info else downloaded
+            render_download_progress(pct, total_str=f"{downloaded}/{total}", speed_str=spd, eta_str=eta, job_id=job_id, downloaded_str=dl_label)
             return
         except Exception:
             pass
@@ -1580,8 +1609,9 @@ def _process_progress_line(line, job_id=None):
         try:
             downloaded = m_aria_s.group(1)
             total = m_aria_s.group(2)
-            pct = float(m_aria_s.group(3))
-            render_download_progress(pct, total_str=f"{downloaded}/{total}", job_id=job_id)
+            pct = _scale_pct(float(m_aria_s.group(3)))
+            dl_label = f"Ep {batch_info[0]}/{batch_info[1]}" if batch_info else downloaded
+            render_download_progress(pct, total_str=f"{downloaded}/{total}", job_id=job_id, downloaded_str=dl_label)
             return
         except Exception:
             pass
@@ -1711,6 +1741,173 @@ def download_file_stream(url, filename, custom_headers=None, target_dir=None, ca
         work_path = os.path.join(cache_dir, f".temp_{jid}_{filename}.part")
     else:
         work_path = os.path.join(out_dir, f".temp_{jid}_{filename}.part")
+
+    aria_bin = _resolve_aria2c_executable()
+    u_low = str(url or "").lower()
+    if aria_bin and u_low.startswith(('http://', 'https://')) and '1024tera' not in u_low and 'terabox' not in u_low:
+        work_dir = os.path.dirname(work_path) or out_dir
+        work_name = os.path.basename(work_path)
+        aria_ctrl = work_path + ".aria2"
+        print(f"> Accelerated multi-connection download (16x aria2c): {os.path.basename(dest_path)}")
+        aria_ok = False
+        aria_aborted = False
+        while True:
+            if jid and str(jid) in CANCELLED_DOWNLOAD_JOBS:
+                for rem_p in (work_path, aria_ctrl):
+                    if os.path.exists(rem_p):
+                        try: os.remove(rem_p)
+                        except Exception: pass
+                return None
+
+            if jid and str(jid) in PAUSED_DOWNLOAD_JOBS:
+                cur_state = ACTIVE_DOWNLOAD_PROGRESS.get(str(jid), {}) if jid else {}
+                render_download_progress(
+                    cur_state.get("percent", 0.0),
+                    cur_state.get("total_str", "Paused"),
+                    "Paused",
+                    "--",
+                    job_id=jid,
+                    downloaded_str=cur_state.get("downloaded_str", "Paused"),
+                )
+                evt = PAUSE_EVENTS.get(str(jid))
+                if evt:
+                    evt.wait()
+                continue
+
+            aria_cmd = [
+                aria_bin,
+                '--no-conf',
+                '-x', '16',
+                '-s', '16',
+                '-j', '16',
+                '-k', '1M',
+                '--min-split-size=1M',
+                '--continue=true',
+                '--allow-overwrite=true',
+                '--auto-file-renaming=false',
+                '--file-allocation=none',
+                '--summary-interval=1',
+                '--console-log-level=warn',
+                '--dir', work_dir,
+                '--out', work_name,
+            ] + _get_aria2c_cert_flags()
+            for hk, hv in headers.items():
+                if hk.lower() != 'accept-encoding':
+                    aria_cmd.extend(['--header', f'{hk}: {hv}'])
+            aria_cmd.append(url)
+
+            proc = None
+            paused_now = False
+            try:
+                popen_kw = {
+                    'stdout': subprocess.PIPE,
+                    'stderr': subprocess.STDOUT,
+                    'text': True,
+                    'bufsize': 1,
+                    'universal_newlines': True,
+                    'cwd': work_dir,
+                }
+                if sys.platform == "win32":
+                    popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                proc = subprocess.Popen(aria_cmd, **popen_kw)
+                if jid:
+                    ACTIVE_SUBPROCESSES[str(jid)] = proc
+
+                def _drain_aria_output(p_ref):
+                    buf = []
+                    try:
+                        while True:
+                            ch = p_ref.stdout.read(1)
+                            if not ch:
+                                if buf:
+                                    _process_progress_line("".join(buf), job_id=jid, batch_info=batch_info)
+                                break
+                            if ch in ('\r', '\n'):
+                                if buf:
+                                    _process_progress_line("".join(buf), job_id=jid, batch_info=batch_info)
+                                    buf = []
+                            else:
+                                buf.append(ch)
+                    except Exception:
+                        pass
+
+                reader_t = threading.Thread(target=_drain_aria_output, args=(proc,), daemon=True)
+                reader_t.start()
+
+                while proc.poll() is None:
+                    if jid and str(jid) in CANCELLED_DOWNLOAD_JOBS:
+                        aria_aborted = True
+                        try: proc.terminate()
+                        except Exception: pass
+                        break
+                    if jid and str(jid) in PAUSED_DOWNLOAD_JOBS:
+                        paused_now = True
+                        try: proc.terminate()
+                        except Exception: pass
+                        break
+                    time.sleep(0.1)
+
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try: proc.kill()
+                    except Exception: pass
+                reader_t.join(timeout=1.0)
+            except Exception as aria_e:
+                print(f"[WARN] aria2c launch notice: {aria_e}")
+            finally:
+                if jid and str(jid) in ACTIVE_SUBPROCESSES:
+                    ACTIVE_SUBPROCESSES.pop(str(jid), None)
+
+            if aria_aborted or (jid and str(jid) in CANCELLED_DOWNLOAD_JOBS):
+                for rem_p in (work_path, aria_ctrl):
+                    if os.path.exists(rem_p):
+                        try: os.remove(rem_p)
+                        except Exception: pass
+                return None
+
+            if paused_now or (jid and str(jid) in PAUSED_DOWNLOAD_JOBS):
+                continue
+
+            if proc is not None and proc.returncode == 0 and os.path.exists(work_path) and os.path.getsize(work_path) > 0:
+                is_html_err = False
+                if os.path.getsize(work_path) < 65536 and not filename.lower().endswith('.html'):
+                    try:
+                        with open(work_path, 'rb') as chk_f:
+                            head_b = chk_f.read(256).lstrip().lower()
+                        if head_b.startswith((b'<!doctype html', b'<html')):
+                            is_html_err = True
+                    except Exception:
+                        pass
+                if not is_html_err:
+                    aria_ok = True
+                    break
+            break
+
+        if os.path.exists(aria_ctrl) and not (jid and str(jid) in PAUSED_DOWNLOAD_JOBS):
+            try: os.remove(aria_ctrl)
+            except Exception: pass
+
+        if aria_ok:
+            safe_move(work_path, dest_path)
+            if jid:
+                if batch_info:
+                    b_idx, b_tot = batch_info
+                    ep_pct = round((b_idx / b_tot) * 100.0, 1)
+                    render_download_progress(ep_pct, total_str="Done", speed_str="Done", eta_str="--", job_id=jid, downloaded_str=f"Ep {b_idx}/{b_tot}")
+                    if str(jid) in ACTIVE_DOWNLOAD_PROGRESS:
+                        ACTIVE_DOWNLOAD_PROGRESS[str(jid)]["status"] = "Downloading"
+                else:
+                    render_download_progress(100.0, total_str="Complete", speed_str="Done", eta_str="0s", job_id=jid, downloaded_str="Complete")
+            print("[OK] Download complete!")
+            sync_to_sdcard_if_needed(dest_path)
+            return dest_path
+
+        # Discard sparse partial holes from failed aria2c before falling back to single-stream requests
+        if os.path.exists(work_path):
+            try: os.remove(work_path)
+            except Exception: pass
+        print("> Falling back to standard HTTP stream...")
 
     downloaded = 0
     total_bytes = 0
@@ -6350,7 +6547,7 @@ def download_torrent(torrent_source, title="media", target_dir=None, file_idx=No
         "--allow-overwrite=true",
         "--auto-file-renaming=false",
         "--console-log-level=warn",
-    ]
+    ] + _get_aria2c_cert_flags()
     if file_idx is not None and str(file_idx).strip().isdigit():
         cmd.append(f"--select-file={file_idx}")
     cmd.append(eff_source)

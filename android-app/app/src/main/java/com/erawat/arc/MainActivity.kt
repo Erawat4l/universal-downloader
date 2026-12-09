@@ -1196,6 +1196,7 @@ private const val ARC_UPDATE_RELEASE_API_URL =
 private fun openHttpFollowingRedirects(
     urlStr: String,
     acceptHeader: String = "*/*",
+    rangeHeader: String? = null,
 ): HttpURLConnection {
     var currentUrl = urlStr
     var hops = 0
@@ -1208,6 +1209,9 @@ private fun openHttpFollowingRedirects(
             setRequestProperty("User-Agent", "ARC-Android/${BuildConfig.VERSION_NAME}")
             setRequestProperty("Accept", acceptHeader)
             setRequestProperty("Cache-Control", "no-cache")
+            if (!rangeHeader.isNullOrBlank()) {
+                setRequestProperty("Range", rangeHeader)
+            }
         }
         val code = conn.responseCode
         if (code in listOf(
@@ -1541,37 +1545,120 @@ private fun ArcApp(
             val destFile = cachedUpdateApkFile(context, info)
             val partFile = File(destFile.parentFile, "${destFile.name}.part")
             val resultErr = runCatching {
-                val conn = openHttpFollowingRedirects(info.apkUrl)
+                var finalUrl = info.apkUrl
+                var total = info.sizeBytes
+                var supportsRanges = false
+
+                // Resolve redirect chain once cleanly and probe range support with 1-byte Range request
+                val probeConn = openHttpFollowingRedirects(info.apkUrl, rangeHeader = "bytes=0-0")
                 try {
-                    if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                        throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
+                    finalUrl = probeConn.url.toString()
+                    val code = probeConn.responseCode
+                    if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                        throw IllegalStateException("Download failed (HTTP $code)")
                     }
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.sizeBytes
-                    withContext(Dispatchers.Main) { updateTotalBytes = total }
-                    conn.inputStream.use { input ->
-                        partFile.outputStream().use { out ->
-                            val buf = ByteArray(32 * 1024)
-                            var copied = 0L
-                            var lastUiMs = 0L
-                            while (isActive) {
-                                val n = input.read(buf)
-                                if (n == -1) break
-                                out.write(buf, 0, n)
-                                copied += n
-                                val nowMs = android.os.SystemClock.elapsedRealtime()
-                                if (nowMs - lastUiMs >= 120L || (total > 0L && copied >= total)) {
-                                    lastUiMs = nowMs
-                                    val frac = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                                    withContext(Dispatchers.Main) {
-                                        updateDownloadedBytes = copied
-                                        updateDownloadProgress = frac
+                    val contentRange = probeConn.getHeaderField("Content-Range").orEmpty()
+                    val rangeTotal = Regex("""/\s*(\d+)""").find(contentRange)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    total = rangeTotal ?: probeConn.contentLengthLong.takeIf { it > 0L } ?: info.sizeBytes
+                    supportsRanges = (code == HttpURLConnection.HTTP_PARTIAL) ||
+                        (probeConn.getHeaderField("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true)
+                } finally {
+                    probeConn.disconnect()
+                }
+                withContext(Dispatchers.Main) { updateTotalBytes = total }
+
+                val workerCount = if (supportsRanges && total >= 4L * 1024L * 1024L) 8 else 1
+                if (workerCount > 1) {
+                    val copiedAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+                    val lastUiMsAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+                    val raf = java.io.RandomAccessFile(partFile, "rw")
+                    val executor = java.util.concurrent.Executors.newFixedThreadPool(workerCount)
+                    try {
+                        raf.setLength(total)
+                        val channel = raf.channel
+                        val chunkSize = (total + workerCount - 1L) / workerCount
+                        val futures = (0 until workerCount).map { idx ->
+                            val start = idx * chunkSize
+                            val end = minOf(total - 1L, (idx + 1) * chunkSize - 1L)
+                            executor.submit(java.util.concurrent.Callable {
+                                if (start > end || !isActive) return@Callable
+                                val segConn = openHttpFollowingRedirects(finalUrl, rangeHeader = "bytes=$start-$end")
+                                try {
+                                    val code = segConn.responseCode
+                                    if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                                        throw IllegalStateException("Segment HTTP $code")
+                                    }
+                                    var writeOffset = start
+                                    val buf = ByteArray(64 * 1024)
+                                    segConn.inputStream.use { inp ->
+                                        while (isActive) {
+                                            val n = inp.read(buf)
+                                            if (n == -1) break
+                                            val byteBuf = java.nio.ByteBuffer.wrap(buf, 0, n)
+                                            while (byteBuf.hasRemaining()) {
+                                                writeOffset += channel.write(byteBuf, writeOffset)
+                                            }
+                                            val curTotal = copiedAtomic.addAndGet(n.toLong())
+                                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                                            val prevMs = lastUiMsAtomic.get()
+                                            if (nowMs - prevMs >= 100L && lastUiMsAtomic.compareAndSet(prevMs, nowMs)) {
+                                                val frac = (curTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                                scope.launch(Dispatchers.Main) {
+                                                    updateDownloadedBytes = curTotal
+                                                    updateDownloadProgress = frac
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    segConn.disconnect()
+                                }
+                            })
+                        }
+                        for (f in futures) {
+                            if (!isActive) break
+                            f.get()
+                        }
+                    } finally {
+                        executor.shutdownNow()
+                        runCatching { raf.close() }
+                    }
+                } else {
+                    val conn = openHttpFollowingRedirects(finalUrl)
+                    try {
+                        if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                            throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
+                        }
+                        val streamTotal = conn.contentLengthLong.takeIf { it > 0L } ?: total
+                        if (streamTotal > 0L) {
+                            total = streamTotal
+                            withContext(Dispatchers.Main) { updateTotalBytes = streamTotal }
+                        }
+                        conn.inputStream.use { input ->
+                            partFile.outputStream().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var copied = 0L
+                                var lastUiMs = 0L
+                                while (isActive) {
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    out.write(buf, 0, n)
+                                    copied += n
+                                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                                    if (nowMs - lastUiMs >= 100L || (total > 0L && copied >= total)) {
+                                        lastUiMs = nowMs
+                                        val frac = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                        withContext(Dispatchers.Main) {
+                                            updateDownloadedBytes = copied
+                                            updateDownloadProgress = frac
+                                        }
                                     }
                                 }
                             }
                         }
+                    } finally {
+                        conn.disconnect()
                     }
-                } finally {
-                    conn.disconnect()
                 }
                 if (!isActive) {
                     throw java.util.concurrent.CancellationException("Update download cancelled")
