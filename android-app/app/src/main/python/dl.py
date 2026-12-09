@@ -321,6 +321,51 @@ def print_adm_link(file_path):
     print(f"  Wi-Fi LAN Download Link:  {lan_url}")
     print("="*65 + "\n")
 
+_NETMIRROR_ORIGIN_CACHE = {"ts": 0.0, "origin": "https://netmirror.show", "time_offset": 0, "origins": ["https://netmirror.show", "https://netmirror.gold", "https://netmirror.plus"]}
+
+def _get_netmirror_context(force_refresh=False):
+    """Discover the active NetMirror frontend origin (e.g. netmirror.show / netmirror.gold) and server clock offset."""
+    now = time.time()
+    if not force_refresh and _NETMIRROR_ORIGIN_CACHE["ts"] > 0 and (now - _NETMIRROR_ORIGIN_CACHE["ts"]) < 1800:
+        return dict(_NETMIRROR_ORIGIN_CACHE)
+
+    origins = []
+    time_offset = _NETMIRROR_ORIGIN_CACHE.get("time_offset", 0)
+    ua = HEADERS.get('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
+    for probe in ("https://netmirror.show/", "https://netmirror.center/", "https://netmirror.gold/", "https://netmirror.plus/"):
+        try:
+            r = requests.get(probe, headers={'User-Agent': ua}, timeout=3.0, allow_redirects=True)
+            if r.status_code == 200 and r.url:
+                p = urllib.parse.urlparse(r.url)
+                if p.scheme and p.netloc:
+                    cand = f"{p.scheme}://{p.netloc}"
+                    if cand not in origins:
+                        origins.append(cand)
+                m_can = re.search(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\'](https?://[^"\']+)["\']', r.text, re.I)
+                if m_can:
+                    cp = urllib.parse.urlparse(m_can.group(1))
+                    if cp.scheme and cp.netloc:
+                        cand_can = f"{cp.scheme}://{cp.netloc}"
+                        if cand_can not in origins:
+                            origins.append(cand_can)
+                m_ts = re.search(r'SERVER_TIME\s*=\s*(\d+)', r.text)
+                if m_ts:
+                    time_offset = int(int(m_ts.group(1)) - time.time())
+                if origins:
+                    break
+        except Exception:
+            pass
+
+    for fb in ("https://netmirror.show", "https://netmirror.gold", "https://netmirror.plus"):
+        if fb not in origins:
+            origins.append(fb)
+
+    _NETMIRROR_ORIGIN_CACHE["ts"] = time.time()
+    _NETMIRROR_ORIGIN_CACHE["origin"] = origins[0]
+    _NETMIRROR_ORIGIN_CACHE["time_offset"] = time_offset
+    _NETMIRROR_ORIGIN_CACHE["origins"] = origins
+    return dict(_NETMIRROR_ORIGIN_CACHE)
+
 def get_stream_headers_for_url(url, base_headers=None):
     """Normalize required headers for stream hosts (e.g. mzfi.me referer for hakunaymatata)."""
     headers = {
@@ -351,7 +396,8 @@ def get_stream_headers_for_url(url, base_headers=None):
             if ndus:
                 headers['Cookie'] = f'ndus={ndus}'
         elif 'Referer' not in headers:
-            headers['Referer'] = 'https://netmirror.plus/'
+            nm_origin = _NETMIRROR_ORIGIN_CACHE.get("origin") or "https://netmirror.show"
+            headers['Referer'] = f"{nm_origin.rstrip('/')}/"
     except Exception:
         pass
     return headers
@@ -3424,15 +3470,18 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
     def we(s):
         return s.encode('utf-8').decode('latin1')
 
-    ts = int(time.time())
+    nm_ctx = _get_netmirror_context()
+    nm_origin = nm_ctx["origin"].rstrip('/')
+    nm_origins = nm_ctx["origins"]
+    ts = int(time.time()) + int(nm_ctx.get("time_offset") or 0)
     secret_key = b'net###@@sss'
     msg = f'{media_id}:{ts}'.encode('utf-8')
     sig = hmac.new(secret_key, msg, hashlib.sha256).hexdigest()
 
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://netmirror.plus/',
-        'Origin': 'https://netmirror.plus'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Referer': f'{nm_origin}/',
+        'Origin': nm_origin
     }
 
     results = []
@@ -3499,8 +3548,8 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
     direct_stream_url = None
     stream_headers = {
         'User-Agent': HEADERS['User-Agent'],
-        'Referer': 'https://netmirror.plus/',
-        'Origin': 'https://netmirror.plus'
+        'Referer': f'{nm_origin}/',
+        'Origin': nm_origin
     }
 
     clean_title = (meta.get('title') or meta.get('name') or title).strip()
@@ -3768,8 +3817,17 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
                 res_s = []
                 try:
                     wb_url = f"{dom}/play/watchbox.php?{wb_query}"
-                    wb_r = requests.get(wb_url, headers=headers, timeout=2.5)
-                    if wb_r.status_code == 200 and len(wb_r.text) > 200:
+                    wb_r = None
+                    for orig_cand in nm_origins:
+                        orig_clean = orig_cand.rstrip('/')
+                        wb_h = dict(headers)
+                        wb_h['Referer'] = f'{orig_clean}/'
+                        wb_h['Origin'] = orig_clean
+                        cand_r = requests.get(wb_url, headers=wb_h, timeout=3.5)
+                        if cand_r.status_code == 200 and len(cand_r.text) > 350 and "Come from listed Website" not in cand_r.text:
+                            wb_r = cand_r
+                            break
+                    if wb_r is not None:
                         res_s.extend(_scan_html_subtitles(wb_r.text, dom, 'watchbox'))
                         for m_dl in re.finditer(r'<div class=[\"\']dl-item[\"\']>([^<]+)<[^>]+onclick=[\"\']myFunction_dl\([\"\']([^\"\']+)[\"\']', wb_r.text):
                             lbl = m_dl.group(1).strip()
@@ -3779,12 +3837,12 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
                             res_q[q_key] = {'label': lbl, 'url': u, 'dom': dom}
                             res_c.append((u, dom))
 
-                        for m_sel in re.finditer(r'html\s*:\s*[\"\']([^\"\']*(?:1080|720|480|360|4k)[^\"\']*)[\"\'].*?url\s*:\s*[\"\'](https?://[^\"\'\`\s]+)[\"\']', wb_r.text, re.I | re.DOTALL):
+                        for m_sel in re.finditer(r'\{[^\{\}]*?\bhtml\s*:\s*[\"\']([^\"\']*(?:1080|720|480|360|4k)[^\"\']*)[\"\'][^\{\}]*?\burl\s*:\s*[\"\'](https?://[^\"\'\`\s]+)[\"\']', wb_r.text, re.I | re.DOTALL):
                             lbl = m_sel.group(1).strip()
                             u = m_sel.group(2).strip()
                             m_q = re.search(r'(4k|1080p|720p|480p|360p)', lbl, re.I)
                             q_key = m_q.group(1).lower() if m_q else lbl.lower()
-                            if q_key not in res_q or '.mp4' in u.lower():
+                            if q_key not in res_q:
                                 res_q[q_key] = {'label': lbl, 'url': u, 'dom': dom}
                             res_c.append((u, dom))
 
@@ -3810,7 +3868,7 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
 
             sys.stdout.write("  [2/4]  Querying stream gateways & CDN manifests concurrently... ")
             sys.stdout.flush()
-            wb_domains = ['https://bet.watch22.shop', 'https://limit.watch22.shop', 'https://webvp.watch21.shop']
+            wb_domains = ['https://webvp.watch21.shop', 'https://bet.watch22.shop', 'https://webvp.watch212.shop', 'https://dv.watch22.shop']
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
                 futures = [ex.submit(_fetch_vidsync)]
                 for d in wb_domains:
@@ -3902,12 +3960,21 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
             try:
                 sig_tm = hmac.new(secret_key, f'{tm_id}:{ts}'.encode('utf-8'), hashlib.sha256).hexdigest()
                 ext_headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                    'Referer': 'https://netmirror.plus/',
-                    'Origin': 'https://netmirror.plus'
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                    'Referer': f'{nm_origin}/',
+                    'Origin': nm_origin
                 }
-                ext_url = f'https://webvp.watch21.shop/play/external.php?tm_id={tm_id}&nid={media_id}&tm_type={media_type}&ts={ts}&sig={sig_tm}&exten=1'
+                ext_type_param = f"&se={se_val}&ep={ep_val}&tm_type={media_type}" if is_tv_series else f"&tm_type={media_type}"
+                ext_url = f'https://webvp.watch21.shop/play/external.php?tm_id={tm_id}&nid={media_id}{ext_type_param}&ts={ts}&sig={sig_tm}&exten=1'
                 r_ext = requests.get(ext_url, headers=ext_headers, timeout=5)
+                if r_ext.status_code != 200 or "Come from listed Website" in r_ext.text:
+                    for orig_cand in nm_origins[1:]:
+                        orig_clean = orig_cand.rstrip('/')
+                        ext_headers['Referer'] = f'{orig_clean}/'
+                        ext_headers['Origin'] = orig_clean
+                        r_ext = requests.get(ext_url, headers=ext_headers, timeout=5)
+                        if r_ext.status_code == 200 and "Come from listed Website" not in r_ext.text:
+                            break
                 if r_ext.status_code == 200:
                     m = re.search(r'const servers\s*=\s*(\[\s*\{.*?\}\s*\]);', r_ext.text, re.DOTALL)
                     if m:
@@ -3981,8 +4048,8 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
 
         query_str = urllib.parse.urlencode(params)
         
-        # Try servers in order: dv.watch22.shop -> webvp.watch21.shop -> bet.watch22.shop
-        domains = ['https://dv.watch22.shop', 'https://webvp.watch21.shop', 'https://bet.watch22.shop']
+        # Try servers in order: webvp.watch21.shop -> dv.watch22.shop -> bet.watch22.shop -> webvp.watch212.shop
+        domains = ['https://webvp.watch21.shop', 'https://dv.watch22.shop', 'https://bet.watch22.shop', 'https://webvp.watch212.shop']
         player_html = ""
         for dom in domains:
             player_url = f"{dom}/play/{target_item.get('name', 'watchdrivehub')}.php?{query_str}"
