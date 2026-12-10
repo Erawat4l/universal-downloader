@@ -553,6 +553,166 @@ private fun canOpenContentUri(context: Context, uri: Uri): Boolean {
     }.getOrDefault(false)
 }
 
+private val LOCAL_MEDIA_EXTENSIONS = setOf(
+    "mp4", "mkv", "webm", "avi", "mov", "ts", "m4v",
+    "mp3", "m4a", "aac", "flac", "ogg", "wav", "opus"
+)
+
+private val GENERIC_SHARED_DOWNLOAD_DIRS = setOf(
+    "", "download", "downloads", "movies", "music", "dcim",
+    "pictures", "documents", "video", "videos", "arc", "0", "emulated", "storage"
+)
+
+private val NATURAL_CHUNK_REGEX = Regex("(\\d+|\\D+)")
+private val SEASON_DIR_REGEX = Regex("^Season\\s*\\d+$", RegexOption.IGNORE_CASE)
+private val TRAILING_QUALITY_TAG_REGEX = Regex("\\s*\\[[^\\]]+\\]\\s*$")
+
+private fun naturalCompareStrings(a: String, b: String): Int {
+    val partsA = NATURAL_CHUNK_REGEX.findAll(a).map { it.value }.toList()
+    val partsB = NATURAL_CHUNK_REGEX.findAll(b).map { it.value }.toList()
+    val count = minOf(partsA.size, partsB.size)
+    for (i in 0 until count) {
+        val pa = partsA[i]
+        val pb = partsB[i]
+        val numA = pa.toLongOrNull()
+        val numB = pb.toLongOrNull()
+        val cmp = if (numA != null && numB != null) {
+            numA.compareTo(numB)
+        } else {
+            pa.compareTo(pb, ignoreCase = true)
+        }
+        if (cmp != 0) return cmp
+    }
+    return partsA.size.compareTo(partsB.size)
+}
+
+private fun cleanLocalEpisodeLabel(file: File): String {
+    val stem = file.nameWithoutExtension.ifBlank { file.name }
+    val stripped = stem.replace(TRAILING_QUALITY_TAG_REGEX, "").trim()
+    return stripped.ifBlank { stem }
+}
+
+private fun scanLocalSubtitlesForFile(context: Context, file: File): List<SubtitleChoice> {
+    return runCatching {
+        val stem = file.nameWithoutExtension
+        file.parentFile?.listFiles()?.filter { sf ->
+            sf.isFile &&
+                (sf.extension.equals("srt", ignoreCase = true) || sf.extension.equals("vtt", ignoreCase = true)) &&
+                sf.nameWithoutExtension.startsWith(stem, ignoreCase = true)
+        }?.sortedWith { a, b -> naturalCompareStrings(a.name, b.name) }?.map { sf ->
+            val afterStem = sf.nameWithoutExtension.removePrefix(stem).trimStart('.', '_', '-', ' ')
+            val langTag = afterStem.ifBlank { "en" }
+            val dispLabel = when (langTag.lowercase()) {
+                "en", "eng", "english" -> "English"
+                "hi", "hin", "hindi" -> "Hindi"
+                else -> langTag.replaceFirstChar { c -> c.uppercase() }
+            }
+            val sUri = resolvePlayableLocalUri(context, sf, false)
+            SubtitleChoice(
+                lang = langTag,
+                label = dispLabel,
+                url = if (canOpenContentUri(context, sUri)) sUri.toString() else Uri.fromFile(sf).toString(),
+                ext = sf.extension.lowercase(),
+                mime = subtitleMimeForUrlOrExt(sf.name, sf.extension),
+                source = "local",
+            )
+        }.orEmpty()
+    }.getOrDefault(emptyList())
+}
+
+private fun isExistingLocalMediaFile(file: File): Boolean {
+    return file.isFile && file.length() > 0L && file.extension.lowercase() in LOCAL_MEDIA_EXTENSIONS
+}
+
+private fun discoverSiblingEpisodePaths(filePath: String): List<String> {
+    if (filePath.isBlank()) return emptyList()
+    return runCatching {
+        val file = File(filePath)
+        val parent = file.parentFile ?: return@runCatching emptyList()
+        val parentName = parent.name.trim().lowercase()
+        if (parentName in GENERIC_SHARED_DOWNLOAD_DIRS) {
+            return@runCatching emptyList()
+        }
+        val collector = mutableListOf<String>()
+        if (SEASON_DIR_REGEX.matches(parent.name.trim())) {
+            val seriesRoot = parent.parentFile
+            val seasonDirs = if (seriesRoot != null && seriesRoot.name.trim().lowercase() !in GENERIC_SHARED_DOWNLOAD_DIRS) {
+                seriesRoot.listFiles()
+                    ?.filter { it.isDirectory && SEASON_DIR_REGEX.matches(it.name.trim()) }
+                    ?.sortedWith { a, b -> naturalCompareStrings(a.name, b.name) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: listOf(parent)
+            } else {
+                listOf(parent)
+            }
+            for (sDir in seasonDirs) {
+                sDir.listFiles()
+                    ?.filter { isExistingLocalMediaFile(it) }
+                    ?.sortedWith { a, b -> naturalCompareStrings(a.name, b.name) }
+                    ?.forEach { collector.add(it.absolutePath) }
+            }
+        } else {
+            parent.listFiles()
+                ?.filter { isExistingLocalMediaFile(it) }
+                ?.sortedWith { a, b -> naturalCompareStrings(a.name, b.name) }
+                ?.forEach { collector.add(it.absolutePath) }
+        }
+        val distinct = collector.distinct()
+        if (distinct.size > 1) distinct else emptyList()
+    }.getOrDefault(emptyList())
+}
+
+private fun resolveJobEpisodePaths(job: DownloadJob): List<String> {
+    val recorded = (job.paths + listOf(job.path))
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .filter { p -> runCatching { File(p).let { it.isFile && it.length() > 0L } }.getOrDefault(false) }
+    if (recorded.size > 1) return recorded
+    val anchor = job.path.ifBlank { recorded.firstOrNull().orEmpty() }
+    if (anchor.isBlank()) return recorded
+    val discovered = discoverSiblingEpisodePaths(anchor)
+    return if (discovered.size > 1) discovered else recorded
+}
+
+private fun resolveLocalEpisodeEntries(file: File, jobs: List<DownloadJob>): Pair<List<PlaylistEntry>, Int> {
+    val targetAbs = file.absolutePath
+    val targetCanon = runCatching { file.canonicalPath }.getOrDefault(targetAbs)
+    val matchingJob = jobs.firstOrNull { job ->
+        val all = (job.paths + listOf(job.path)).filter { it.isNotBlank() }
+        all.any { p ->
+            p == targetAbs || runCatching { File(p).canonicalPath == targetCanon }.getOrDefault(false)
+        }
+    }
+    val jobPaths = matchingJob?.let { resolveJobEpisodePaths(it) }.orEmpty()
+    val siblingPaths = discoverSiblingEpisodePaths(targetAbs)
+    val ordered = when {
+        jobPaths.size > 1 && siblingPaths.size <= jobPaths.size -> jobPaths
+        siblingPaths.size > 1 -> (siblingPaths + jobPaths).distinct()
+        jobPaths.size > 1 -> jobPaths
+        else -> emptyList()
+    }
+    if (ordered.size <= 1) return emptyList<PlaylistEntry>() to 0
+    val normalizedPaths = if (ordered.any { p -> p == targetAbs || runCatching { File(p).canonicalPath == targetCanon }.getOrDefault(false) }) {
+        ordered
+    } else {
+        ordered + targetAbs
+    }
+    val entries = normalizedPaths.map { p ->
+        val f = File(p)
+        PlaylistEntry(
+            id = f.absolutePath,
+            title = cleanLocalEpisodeLabel(f),
+            url = f.absolutePath,
+            thumbnail = matchingJob?.poster.orEmpty(),
+        )
+    }
+    val idx = entries.indexOfFirst { entry ->
+        entry.url == targetAbs || runCatching { File(entry.url).canonicalPath == targetCanon }.getOrDefault(false)
+    }.coerceAtLeast(0)
+    return entries to idx
+}
+
 private data class MediaTarget(
     val title: String,
     val source: String,
@@ -1992,31 +2152,8 @@ private fun ArcApp(
                 return
             }
 
-            val localSubs = runCatching {
-                val stem = file.nameWithoutExtension
-                file.parentFile?.listFiles()?.filter { sf ->
-                    sf.isFile &&
-                        (sf.extension.equals("srt", ignoreCase = true) || sf.extension.equals("vtt", ignoreCase = true)) &&
-                        sf.nameWithoutExtension.startsWith(stem, ignoreCase = true)
-                }?.sortedBy { it.name }?.map { sf ->
-                    val afterStem = sf.nameWithoutExtension.removePrefix(stem).trimStart('.', '_', '-', ' ')
-                    val langTag = afterStem.ifBlank { "en" }
-                    val dispLabel = when (langTag.lowercase()) {
-                        "en", "eng", "english" -> "English"
-                        "hi", "hin", "hindi" -> "Hindi"
-                        else -> langTag.replaceFirstChar { c -> c.uppercase() }
-                    }
-                    val sUri = resolvePlayableLocalUri(context, sf, false)
-                    SubtitleChoice(
-                        lang = langTag,
-                        label = dispLabel,
-                        url = if (canOpenContentUri(context, sUri)) sUri.toString() else Uri.fromFile(sf).toString(),
-                        ext = sf.extension.lowercase(),
-                        mime = subtitleMimeForUrlOrExt(sf.name, sf.extension),
-                        source = "local",
-                    )
-                }.orEmpty()
-            }.getOrDefault(emptyList())
+            val localSubs = scanLocalSubtitlesForFile(context, file)
+            val (localPlaylistEntries, localPlaylistIdx) = resolveLocalEpisodeEntries(file, DownloadManager.getJobs())
 
             if (chosenPlayer == "arc_player" || chosenPlayer == "system_chooser") {
                 inAppPlayerTarget = PlayerStreamTarget(
@@ -2026,6 +2163,9 @@ private fun ArcApp(
                     downloadFilePath = file.absolutePath,
                     subtitleTracks = localSubs,
                     selectedSubLang = localSubs.firstOrNull()?.lang.orEmpty(),
+                    isPlaylist = localPlaylistEntries.size > 1,
+                    playlistEntries = localPlaylistEntries,
+                    selectedPlaylistIndex = localPlaylistIdx,
                 )
                 return
             }
@@ -2054,6 +2194,9 @@ private fun ArcApp(
                     downloadFilePath = file.absolutePath,
                     subtitleTracks = localSubs,
                     selectedSubLang = localSubs.firstOrNull()?.lang.orEmpty(),
+                    isPlaylist = localPlaylistEntries.size > 1,
+                    playlistEntries = localPlaylistEntries,
+                    selectedPlaylistIndex = localPlaylistIdx,
                 )
                 return
             }
@@ -2745,7 +2888,16 @@ private fun ArcApp(
                 }
 
                 val jobTitle = job?.title?.ifBlank { "Download" } ?: "Download"
-                DownloadManager.markComplete(context, result.jobId, path)
+                val fgBatchPaths = buildList {
+                    data?.optJSONArray("paths")?.let { pArr ->
+                        for (i in 0 until pArr.length()) {
+                            val p = pArr.optString(i).trim()
+                            if (p.isNotBlank() && runCatching { File(p).isFile }.getOrDefault(false)) add(p)
+                        }
+                    }
+                    if (path.isNotBlank() && runCatching { File(path).isFile }.getOrDefault(false)) add(path)
+                }.distinct()
+                DownloadManager.markComplete(context, result.jobId, path, fgBatchPaths)
                 message("Download complete: $jobTitle")
                 postNotification(jobTitle, path)
             }
@@ -5577,11 +5729,37 @@ private fun LibraryScreen(
                             checkPath.endsWith(".mp3") || checkPath.endsWith(".m4a") || checkPath.endsWith(".flac") ||
                             checkPath.endsWith(".wav") || checkPath.endsWith(".aac") || checkPath.endsWith(".ts")
 
+                        val episodePaths = remember(job.id, job.path, job.paths) {
+                            resolveJobEpisodePaths(job)
+                        }
+                        var episodesExpanded by remember(job.id) { mutableStateOf(false) }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (episodePaths.size > 1) {
+                                TextButton(
+                                    onClick = { episodesExpanded = !episodesExpanded },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        "${episodePaths.size} Episodes",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ArcWhite,
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Icon(
+                                        if (episodesExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = "Toggle episodes",
+                                        tint = ArcMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
                             Button(
                                 onClick = { onOpen(job.path) },
                                 colors = ButtonDefaults.buttonColors(containerColor = ArcWhite, contentColor = ArcBlack),
@@ -5592,7 +5770,6 @@ private fun LibraryScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (isMedia) "Play" else "Open", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
                             OutlinedButton(
                                 onClick = { onShare(job.path) },
                                 shape = RoundedCornerShape(8.dp),
@@ -5600,13 +5777,24 @@ private fun LibraryScreen(
                             ) {
                                 Text("Share", fontSize = 11.sp)
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
                             IconButton(
                                 onClick = { onDeletePrompt(job.id) },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = ArcMuted, modifier = Modifier.size(16.dp))
                             }
+                        }
+                        AnimatedVisibility(
+                            visible = episodesExpanded && episodePaths.size > 1,
+                            enter = expandVertically(),
+                            exit = shrinkVertically(),
+                        ) {
+                            LocalEpisodeChipsRow(
+                                episodePaths = episodePaths,
+                                jobTitle = job.title,
+                                onOpen = onOpen,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
                         }
                     }
                 }
@@ -8779,6 +8967,33 @@ private fun ArcPlayerScreen(
                         }
                         val targetUrlToResolve = playlistEntry?.url?.takeIf { it.isNotBlank() } ?: currentTarget.targetUrl
                         if (targetUrlToResolve.isBlank()) return
+                        val cleanLocalPath = targetUrlToResolve.removePrefix("file://")
+                        val localEpisodeFile = File(cleanLocalPath)
+                        if (!targetUrlToResolve.startsWith("http://", ignoreCase = true) &&
+                            !targetUrlToResolve.startsWith("https://", ignoreCase = true) &&
+                            localEpisodeFile.isFile
+                        ) {
+                            val epExt = localEpisodeFile.extension.lowercase()
+                            val isLocalAudio = epExt in setOf("mp3", "m4a", "aac", "flac", "ogg", "wav", "opus")
+                            val localEpUri = resolvePlayableLocalUri(context, localEpisodeFile, isLocalAudio)
+                            val localEpSubs = scanLocalSubtitlesForFile(context, localEpisodeFile)
+                            val nextEpTitle = playlistEntry?.title?.takeIf { it.isNotBlank() }
+                                ?: cleanLocalEpisodeLabel(localEpisodeFile)
+                            val effTarget = PlayerStreamTarget(
+                                url = localEpUri.toString(),
+                                title = nextEpTitle,
+                                isAudioOnlyStream = isLocalAudio,
+                                downloadFilePath = localEpisodeFile.absolutePath,
+                                subtitleTracks = localEpSubs,
+                                selectedSubLang = localEpSubs.firstOrNull()?.lang.orEmpty(),
+                                isPlaylist = currentTarget.isPlaylist || currentTarget.playlistEntries.size > 1,
+                                playlistEntries = currentTarget.playlistEntries,
+                                selectedPlaylistIndex = playlistIdx ?: currentTarget.selectedPlaylistIndex,
+                            )
+                            showSettingsSheet = false
+                            onSwitchTarget(effTarget)
+                            return
+                        }
                         episodeSwitchLoading = true
                         playerErrorText = null
                         coroutineScope.launch {
@@ -8897,9 +9112,22 @@ private fun ArcPlayerScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val activePlIdx = currentTarget.selectedPlaylistIndex.coerceIn(0, (currentTarget.playlistEntries.size - 1).coerceAtLeast(0))
+                        val activeSeasonModel = currentTarget.seasons.firstOrNull { it.season == currentTarget.selectedSeason }
+                        val activeSeasonEpMax = activeSeasonModel?.episodes?.coerceAtLeast(1) ?: 1
+                        val canPrevEp = if (hasPlaylistEpisodes) {
+                            activePlIdx > 0
+                        } else {
+                            currentTarget.selectedEpisode > 1
+                        }
+                        val canNextEp = if (hasPlaylistEpisodes) {
+                            activePlIdx < currentTarget.playlistEntries.size - 1
+                        } else {
+                            currentTarget.selectedEpisode < activeSeasonEpMax
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = ArcMuted, modifier = Modifier.size(18.dp))
                             Text("Episodes", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ArcWhite)
@@ -8911,15 +9139,67 @@ private fun ArcPlayerScreen(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
+                            IconButton(
+                                onClick = {
+                                    if (hasPlaylistEpisodes && activePlIdx > 0) {
+                                        val prevIdx = activePlIdx - 1
+                                        switchEpisodeInPlayer(
+                                            playlistIdx = prevIdx,
+                                            playlistEntry = currentTarget.playlistEntries[prevIdx],
+                                        )
+                                    } else if (!hasPlaylistEpisodes && currentTarget.selectedEpisode > 1) {
+                                        switchEpisodeInPlayer(
+                                            seasonNum = currentTarget.selectedSeason,
+                                            episodeNum = currentTarget.selectedEpisode - 1,
+                                        )
+                                    }
+                                    interactionTick++
+                                },
+                                enabled = canPrevEp && !episodeSwitchLoading,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Previous episode",
+                                    tint = if (canPrevEp) ArcWhite else ArcSubtle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             Text(
                                 if (hasPlaylistEpisodes) {
-                                    "${currentTarget.selectedPlaylistIndex + 1}/${currentTarget.playlistEntries.size}"
+                                    "${activePlIdx + 1}/${currentTarget.playlistEntries.size}"
                                 } else {
                                     "S${currentTarget.selectedSeason} E${currentTarget.selectedEpisode}"
                                 },
                                 fontSize = 12.sp,
                                 color = ArcMuted,
                             )
+                            IconButton(
+                                onClick = {
+                                    if (hasPlaylistEpisodes && activePlIdx < currentTarget.playlistEntries.size - 1) {
+                                        val nextIdx = activePlIdx + 1
+                                        switchEpisodeInPlayer(
+                                            playlistIdx = nextIdx,
+                                            playlistEntry = currentTarget.playlistEntries[nextIdx],
+                                        )
+                                    } else if (!hasPlaylistEpisodes && currentTarget.selectedEpisode < activeSeasonEpMax) {
+                                        switchEpisodeInPlayer(
+                                            seasonNum = currentTarget.selectedSeason,
+                                            episodeNum = currentTarget.selectedEpisode + 1,
+                                        )
+                                    }
+                                    interactionTick++
+                                },
+                                enabled = canNextEp && !episodeSwitchLoading,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = "Next episode",
+                                    tint = if (canNextEp) ArcWhite else ArcSubtle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                         if (hasPlaylistEpisodes) {
                             LazyRow(
@@ -8928,9 +9208,10 @@ private fun ArcPlayerScreen(
                             ) {
                                 itemsIndexed(currentTarget.playlistEntries) { idx, entry ->
                                     val isSel = idx == currentTarget.selectedPlaylistIndex
-                                    val shortTitle = entry.title.trim().let {
-                                        if (it.length > 34) it.take(31) + "..." else it
-                                    }
+                                    val strippedTitle = entry.title.trim()
+                                        .replace(Regex("^0?${idx + 1}\\.\\s*"), "")
+                                        .ifBlank { entry.title.trim() }
+                                    val shortTitle = if (strippedTitle.length > 34) strippedTitle.take(31) + "..." else strippedTitle
                                     FilterChip(
                                         selected = isSel,
                                         enabled = !episodeSwitchLoading,
@@ -9292,11 +9573,29 @@ private fun JobRow(
                 )
             }
             if (job.status == "Complete" && job.path.isNotBlank()) {
+                val jobEpisodes = remember(job.id, job.path, job.paths) {
+                    resolveJobEpisodePaths(job)
+                }
+                var showJobEpisodes by remember(job.id) { mutableStateOf(false) }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (jobEpisodes.size > 1) {
+                        TextButton(onClick = { showJobEpisodes = !showJobEpisodes }) {
+                            Text("${jobEpisodes.size} Episodes", fontSize = 12.sp, color = ArcWhite)
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                if (showJobEpisodes) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = "Toggle episodes",
+                                tint = ArcMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = { onOpen(job.path) }) {
                         Icon(if (isMedia) Icons.Outlined.PlayArrow else Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -9308,7 +9607,54 @@ private fun JobRow(
                         Text("Share", fontSize = 12.sp)
                     }
                 }
+                AnimatedVisibility(
+                    visible = showJobEpisodes && jobEpisodes.size > 1,
+                    enter = expandVertically(),
+                    exit = shrinkVertically(),
+                ) {
+                    LocalEpisodeChipsRow(
+                        episodePaths = jobEpisodes,
+                        jobTitle = job.title,
+                        onOpen = onOpen,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun LocalEpisodeChipsRow(
+    episodePaths: List<String>,
+    jobTitle: String,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(episodePaths) { epIdx, epPath ->
+            val epLabel = cleanLocalEpisodeLabel(File(epPath))
+            val shortEp = epLabel.removePrefix("$jobTitle ").ifBlank { epLabel }.let {
+                if (it.length > 28) it.take(25) + "..." else it
+            }
+            val cleanShortEp = shortEp.replace(Regex("^0?${epIdx + 1}\\.\\s*"), "").ifBlank { shortEp }
+            FilterChip(
+                selected = false,
+                onClick = { onOpen(epPath) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                },
+                label = { Text("${epIdx + 1}. $cleanShortEp", fontSize = 11.sp, maxLines = 1) },
+                colors = arcFilterChipColors(),
+                border = arcFilterChipBorder(false),
+            )
         }
     }
 }

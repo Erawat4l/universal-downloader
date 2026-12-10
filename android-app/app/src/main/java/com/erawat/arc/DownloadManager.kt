@@ -79,8 +79,39 @@ object DownloadManager {
     }
 
     @Synchronized
-    fun markComplete(context: Context, jobId: String, path: String) {
-        updateJob(context, jobId) { it.copy(status = "Complete", path = path, progress = 100f, speed = "--", eta = "--") }
+    fun markComplete(
+        context: Context,
+        jobId: String,
+        path: String,
+        batchPaths: List<String> = emptyList(),
+    ) {
+        val cleanBatch = batchPaths.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        updateJob(context, jobId) { job ->
+            val mergedPaths = when {
+                cleanBatch.isNotEmpty() -> cleanBatch
+                path.isNotBlank() -> listOf(path)
+                else -> job.paths
+            }
+            val effectivePath = path.ifBlank { mergedPaths.firstOrNull().orEmpty() }
+            val nextDetail = if (mergedPaths.size > 1 &&
+                !job.detail.contains("episode", ignoreCase = true) &&
+                !job.detail.contains("item", ignoreCase = true) &&
+                !job.detail.contains("track", ignoreCase = true)
+            ) {
+                if (job.detail.isNotBlank()) "${job.detail} · ${mergedPaths.size} episodes" else "${mergedPaths.size} episodes"
+            } else {
+                job.detail
+            }
+            job.copy(
+                status = "Complete",
+                path = effectivePath,
+                paths = mergedPaths,
+                detail = nextDetail,
+                progress = 100f,
+                speed = "--",
+                eta = "--",
+            )
+        }
     }
 
     @Synchronized
@@ -113,8 +144,9 @@ object DownloadManager {
     @Synchronized
     fun removeJob(context: Context, jobId: String, removeFile: Boolean) {
         val job = _jobsState.value.firstOrNull { it.id == jobId }
-        if (job != null && removeFile && job.path.isNotBlank()) {
-            runCatching { File(job.path).delete() }
+        if (job != null && removeFile) {
+            val toDelete = (job.paths + listOf(job.path)).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            toDelete.forEach { p -> runCatching { File(p).delete() } }
         }
         _jobsState.value = _jobsState.value.filterNot { it.id == jobId }
         saveJobs(context)

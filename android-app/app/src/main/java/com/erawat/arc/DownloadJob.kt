@@ -1,5 +1,6 @@
 package com.erawat.arc
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class DownloadJob(
@@ -18,6 +19,7 @@ data class DownloadJob(
     val url: String = "",
     val headers: Map<String, String> = emptyMap(),
     val errorLog: String = "",
+    val paths: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject {
         val obj = JSONObject()
@@ -38,6 +40,9 @@ data class DownloadJob(
         val h = JSONObject()
         headers.forEach { (k, v) -> h.put(k, v) }
         obj.put("headers", h)
+        if (paths.isNotEmpty()) {
+            obj.put("paths", JSONArray(paths))
+        }
         return obj
     }
 
@@ -46,6 +51,13 @@ data class DownloadJob(
             val hMap = mutableMapOf<String, String>()
             val hObj = obj.optJSONObject("headers")
             hObj?.keys()?.forEach { k -> hMap[k] = hObj.optString(k) }
+            val pathList = mutableListOf<String>()
+            obj.optJSONArray("paths")?.let { pArr ->
+                for (i in 0 until pArr.length()) {
+                    val p = pArr.optString(i).trim()
+                    if (p.isNotBlank()) pathList.add(p)
+                }
+            }
             return DownloadJob(
                 id = obj.optString("id"),
                 title = obj.optString("title"),
@@ -61,7 +73,8 @@ data class DownloadJob(
                 poster = obj.optString("poster"),
                 url = obj.optString("url"),
                 headers = hMap,
-                errorLog = obj.optString("errorLog", "")
+                errorLog = obj.optString("errorLog", ""),
+                paths = pathList,
             )
         }
     }

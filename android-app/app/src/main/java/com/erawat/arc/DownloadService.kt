@@ -205,18 +205,23 @@ class DownloadService : Service() {
             val f = File(checkPath)
             (f.isFile && f.length() > 0) || (f.isDirectory && (f.listFiles()?.any { it.isFile && it.length() > 0 } == true))
         }.getOrDefault(false)
-        val effectivePath = runCatching {
+        val dirMediaFiles = runCatching {
             val f = File(checkPath)
             if (f.isDirectory) {
                 f.listFiles()
-                    ?.filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "m4a", "mp3") }
+                    ?.filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "avi", "mov", "ts", "m4v", "m4a", "mp3", "flac", "aac", "ogg", "wav", "opus") }
                     ?.sortedBy { it.name.lowercase() }
-                    ?.firstOrNull()
-                    ?.absolutePath ?: checkPath
+                    ?.map { it.absolutePath }
+                    .orEmpty()
             } else {
-                checkPath
+                emptyList()
             }
-        }.getOrDefault(checkPath)
+        }.getOrDefault(emptyList())
+        val effectivePath = dirMediaFiles.firstOrNull() ?: checkPath
+        val batchFilePaths = (batchScanList.filter { it.isFile && it.length() > 0 }.map { it.absolutePath } +
+            dirMediaFiles +
+            listOf(effectivePath).filter { p -> p.isNotBlank() && runCatching { File(p).isFile }.getOrDefault(false) })
+            .distinct()
         val scanPaths = (batchScanList.filter { it.exists() && it.length() > 0 }.map { it.absolutePath } + listOf(effectivePath))
             .filter { it.isNotBlank() }
             .distinct()
@@ -224,7 +229,7 @@ class DownloadService : Service() {
 
         if (fileActuallyExists) {
             runCatching { MediaScannerConnection.scanFile(applicationContext, scanPaths, null, null) }
-            DownloadManager.markComplete(applicationContext, jobId, effectivePath)
+            DownloadManager.markComplete(applicationContext, jobId, effectivePath, batchFilePaths)
             postCompletionNotification(title.ifBlank { "Download" }, effectivePath)
         } else if (!isOk || isCancelled || path.isBlank()) {
             if (isCancelled) {
@@ -236,7 +241,7 @@ class DownloadService : Service() {
             }
         } else {
             runCatching { MediaScannerConnection.scanFile(applicationContext, scanPaths, null, null) }
-            DownloadManager.markComplete(applicationContext, jobId, effectivePath)
+            DownloadManager.markComplete(applicationContext, jobId, effectivePath, batchFilePaths)
             postCompletionNotification(title.ifBlank { "Download" }, effectivePath)
         }
 

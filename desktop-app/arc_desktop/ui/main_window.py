@@ -1442,13 +1442,16 @@ class MainWindow(QMainWindow):
         job["quality"] = str(result.get("quality", job.get("detail", "")))
         for vp in verified_paths:
             p_obj = Path(vp)
-            self.store.add_history({
+            rec = {
                 "title": job.get("title", p_obj.stem) if len(verified_paths) == 1 else p_obj.stem,
                 "path": vp,
                 "source": job.get("source", ""),
                 "detail": job.get("detail", ""),
                 "poster": job.get("poster", ""),
-            })
+            }
+            if len(verified_paths) > 1:
+                rec["paths"] = list(verified_paths)
+            self.store.add_history(rec)
         if self.store.get("notifications", True):
             self.notify(f"Downloaded: {Path(primary_path).name}")
         if self.store.get("open_folder_when_done", False) and primary_path:
@@ -1621,6 +1624,66 @@ class MainWindow(QMainWindow):
         entries.sort(key=lambda e: e.get("finished_at", 0) or 0, reverse=True)
         return entries
 
+    def _discover_local_episodes(self, file_path: Path) -> tuple[list[dict], int]:
+        import re as _re
+        media_exts = VIDEO_EXTENSIONS | {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav", ".opus"}
+        target_str = str(file_path.resolve())
+        recorded: list[str] = []
+        for entry in self.store.history(only_existing=True):
+            e_paths = entry.get("paths")
+            if isinstance(e_paths, list) and len(e_paths) > 1:
+                resolved_list = [str(Path(x).resolve()) for x in e_paths if x and Path(x).is_file()]
+                if target_str in resolved_list or str(entry.get("path") or "") == str(file_path):
+                    recorded = resolved_list
+                    break
+
+        siblings: list[str] = []
+        parent = file_path.parent
+        dl_root = str(Path(self.download_dir()).resolve())
+        generic_dirs = {"", "download", "downloads", "movies", "music", "videos", "arc"}
+        if parent.is_dir() and str(parent.resolve()) != dl_root and parent.name.strip().lower() not in generic_dirs:
+            def _nat_key(p: Path) -> list:
+                return [int(c) if c.isdigit() else c.lower() for c in _re.split(r"(\d+)", p.name)]
+
+            if _re.match(r"^Season\s*\d+$", parent.name.strip(), flags=_re.IGNORECASE):
+                root = parent.parent
+                if root.is_dir() and str(root.resolve()) != dl_root and root.name.strip().lower() not in generic_dirs:
+                    s_dirs = sorted(
+                        [d for d in root.iterdir() if d.is_dir() and _re.match(r"^Season\s*\d+$", d.name.strip(), flags=_re.IGNORECASE)],
+                        key=_nat_key,
+                    ) or [parent]
+                else:
+                    s_dirs = [parent]
+                for s_dir in s_dirs:
+                    siblings.extend(
+                        str(f.resolve())
+                        for f in sorted((x for x in s_dir.iterdir() if x.is_file() and x.suffix.lower() in media_exts), key=_nat_key)
+                    )
+            else:
+                siblings = [
+                    str(f.resolve())
+                    for f in sorted((x for x in parent.iterdir() if x.is_file() and x.suffix.lower() in media_exts), key=_nat_key)
+                ]
+
+        ordered = recorded if (len(recorded) > 1 and len(siblings) <= len(recorded)) else siblings
+        if len(ordered) <= 1:
+            return [], 0
+        if target_str not in ordered:
+            ordered = ordered + [target_str]
+        items: list[dict] = []
+        for idx, ep in enumerate(ordered):
+            ep_file = Path(ep)
+            clean_lbl = _re.sub(r"\s*\[[^\]]+\]\s*$", "", ep_file.stem).strip() or ep_file.stem
+            items.append({
+                "id": ep,
+                "title": clean_lbl,
+                "url": ep,
+                "is_local": True,
+                "index": idx,
+            })
+        cur_idx = next((i for i, it in enumerate(items) if it["url"] == target_str), 0)
+        return items, cur_idx
+
     def open_path(self, path: str) -> None:
         if not path:
             return
@@ -1636,6 +1699,7 @@ class MainWindow(QMainWindow):
         is_media = is_audio or ext in VIDEO_EXTENSIONS
         player_key = str(self.store.get("streaming_player", "arc_player") or "arc_player")
         if is_media and player_key == "arc_player":
+            ep_entries, ep_idx = self._discover_local_episodes(p)
             dlg = ArcPlayerDialog(
                 self.bridge,
                 {
@@ -1643,6 +1707,9 @@ class MainWindow(QMainWindow):
                     "title": p.stem,
                     "is_audio_only": is_audio,
                     "download_file_path": str(p),
+                    "is_playlist": len(ep_entries) > 1,
+                    "playlist_entries": ep_entries,
+                    "selected_playlist_index": ep_idx,
                 },
                 self,
             )

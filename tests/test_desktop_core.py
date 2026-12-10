@@ -737,6 +737,29 @@ def t_android_player_episodes_section():
     assert "onSwitchTarget" in kt
 
 
+@test("Offline batch episodes persist across DownloadJob/Manager/Service and switch in Player & cards")
+def t_offline_batch_episodes_wiring():
+    dl_src = (REPO / "dl.py").read_text(encoding="utf-8")
+    assert dl_src.count("PLAYLIST_BATCH_PATHS[str(jid)]") >= 4, "Expected YouTube, NetMirror, and IGL batch paths to populate PLAYLIST_BATCH_PATHS"
+
+    job_kt = (REPO / "android-app" / "app" / "src" / "main" / "java" / "com" / "erawat" / "arc" / "DownloadJob.kt").read_text(encoding="utf-8")
+    mgr_kt = (REPO / "android-app" / "app" / "src" / "main" / "java" / "com" / "erawat" / "arc" / "DownloadManager.kt").read_text(encoding="utf-8")
+    svc_kt = (REPO / "android-app" / "app" / "src" / "main" / "java" / "com" / "erawat" / "arc" / "DownloadService.kt").read_text(encoding="utf-8")
+    main_kt = (REPO / "android-app" / "app" / "src" / "main" / "java" / "com" / "erawat" / "arc" / "MainActivity.kt").read_text(encoding="utf-8")
+    desktop_mw = (DESKTOP / "arc_desktop" / "ui" / "main_window.py").read_text(encoding="utf-8")
+    desktop_player = (DESKTOP / "arc_desktop" / "ui" / "player.py").read_text(encoding="utf-8")
+
+    assert "val paths: List<String> = emptyList()" in job_kt
+    assert 'put("paths"' in job_kt
+    assert "batchPaths: List<String> = emptyList()" in mgr_kt
+    assert "DownloadManager.markComplete(applicationContext, jobId, effectivePath, batchFilePaths)" in svc_kt
+    assert "resolveLocalEpisodeEntries(" in main_kt
+    assert "LocalEpisodeChipsRow(" in main_kt
+    assert "localEpisodeFile.isFile" in main_kt
+    assert "def _discover_local_episodes(" in desktop_mw
+    assert 'label_txt = "Episodes"' in desktop_player or '_sec_label("Episodes")' in desktop_player
+
+
 # ============================================================== main
 def main() -> int:
     print("")

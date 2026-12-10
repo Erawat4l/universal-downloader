@@ -3901,6 +3901,8 @@ def handle_netmirror(url, out_name=None, target_dir=None, direct_link_only=False
             return None
 
         if jid:
+            if downloaded_paths:
+                PLAYLIST_BATCH_PATHS[str(jid)] = list(downloaded_paths)
             render_download_progress(100.0, total_str="Complete", speed_str="Done", eta_str="0s", job_id=jid)
         return downloaded_paths[0] if downloaded_paths else None
 
@@ -7698,6 +7700,8 @@ def app_download(payload):
                         h = ep_res.get("stream_headers") or {}
                         p = download_file_stream(ep_res["url"], ep_name, custom_headers=h, target_dir=target_dir, cache_dir=cache_dir, job_id=jid, batch_info=(ep_idx, len(eps)))
                     if p: downloaded_paths.append(p)
+                if downloaded_paths and jid:
+                    PLAYLIST_BATCH_PATHS[str(jid)] = list(downloaded_paths)
                 path = downloaded_paths[0] if downloaded_paths else target_dir
             else: # series
                 total_all_eps = sum(len(series_map[s]) for s in series_map)
@@ -7715,6 +7719,8 @@ def app_download(payload):
                             h = ep_res.get("stream_headers") or {}
                             p = download_file_stream(ep_res["url"], ep_name, custom_headers=h, target_dir=target_dir, cache_dir=cache_dir, job_id=jid, batch_info=(curr_idx, total_all_eps))
                         if p: downloaded_paths.append(p)
+                if downloaded_paths and jid:
+                    PLAYLIST_BATCH_PATHS[str(jid)] = list(downloaded_paths)
                 path = downloaded_paths[0] if downloaded_paths else target_dir
         else:
             try:

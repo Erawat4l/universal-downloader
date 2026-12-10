@@ -147,6 +147,15 @@ class ArcPlayerDialog(QDialog):
         self._selectable_qualities = self._compute_qualities()
         self._audio_options = self._compute_audio_options()
         self._subtitle_options = self._compute_subtitle_options()
+        self._playlist_entries = [
+            e for e in (self.target.get("playlist_entries") or [])
+            if isinstance(e, dict) and str(e.get("url") or "").strip()
+        ]
+        self._selected_playlist_index = max(
+            0,
+            min(int(self.target.get("selected_playlist_index") or 0), max(0, len(self._playlist_entries) - 1)),
+        )
+        self._episode_chip_map: dict[str, tuple[int, dict]] = {}
         if not self._selected_audio_lang and self._audio_options:
             self._selected_audio_lang = self._audio_options[0]["language"]
 
@@ -647,6 +656,14 @@ class ArcPlayerDialog(QDialog):
         sh_col.addWidget(self._aspect_lbl)
         sh_col.addWidget(self.aspect_chips)
 
+        # Episodes (for downloaded seasons / playlists)
+        self._episodes_lbl = _sec_label("Episodes")
+        self.episode_chips = ChipBar(wrap=True)
+        self._populate_episode_chips()
+        self.episode_chips.selected.connect(self._on_episode_chip_selected)
+        sh_col.addWidget(self._episodes_lbl)
+        sh_col.addWidget(self.episode_chips)
+
         sh_col.addStretch(1)
         sh_scroll.setWidget(sh_body)
         sheet_root.addWidget(sh_scroll, 1)
@@ -1001,6 +1018,59 @@ class ArcPlayerDialog(QDialog):
         if data.get("stream_headers") or data.get("headers"):
             self.target["headers"] = data.get("stream_headers") or data.get("headers")
         self._load_active_source()
+
+    def _populate_episode_chips(self) -> None:
+        self._episode_chip_map = {}
+        if len(self._playlist_entries) <= 1:
+            self._episodes_lbl.setVisible(False)
+            self.episode_chips.setVisible(False)
+            return
+        labels: list[str] = []
+        active_label = ""
+        for idx, entry in enumerate(self._playlist_entries):
+            raw_title = str(entry.get("title") or f"Episode {idx + 1}").strip()
+            clean_title = re.sub(rf"^0?{idx + 1}\.\s*", "", raw_title).strip() or raw_title
+            if len(clean_title) > 32:
+                clean_title = clean_title[:29] + "..."
+            chip_lbl = f"{idx + 1}. {clean_title}"
+            labels.append(chip_lbl)
+            self._episode_chip_map[chip_lbl] = (idx, entry)
+            if idx == self._selected_playlist_index:
+                active_label = chip_lbl
+        self._episodes_lbl.setVisible(True)
+        self.episode_chips.setVisible(True)
+        self.episode_chips.set_items(labels, active_label or labels[0])
+
+    def _on_episode_chip_selected(self, label: str) -> None:
+        pair = self._episode_chip_map.get(label)
+        if not pair:
+            return
+        idx, entry = pair
+        ep_path = str(entry.get("url") or "").strip()
+        if not ep_path:
+            return
+        ep_file = Path(ep_path)
+        if not ep_file.is_file():
+            return
+        self._selected_playlist_index = idx
+        is_audio = ep_file.suffix.lower() in {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".wav", ".opus"}
+        ep_title = str(entry.get("title") or ep_file.stem)
+        self.target["url"] = str(ep_file)
+        self.target["download_file_path"] = str(ep_file)
+        self.target["title"] = ep_title
+        self.target["is_audio_only"] = is_audio
+        self.setWindowTitle(f"ARC Player — {ep_title}")
+        self.title_label.setText(ep_title)
+        self._resume_seek_ms = 0
+        self._sub_generation += 1
+        self._sub_cues = []
+        self._sub_starts = []
+        self._last_cue_text = ""
+        self.sub_overlay.setVisible(False)
+        self._subtitle_options = self._compute_subtitle_options()
+        self._populate_sub_chips()
+        self._load_active_source()
+        self._close_settings_sheet()
 
     def _set_aspect_mode(self, mode: str) -> None:
         if mode == "Crop":
