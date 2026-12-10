@@ -202,9 +202,21 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import android.content.ContentUris
 import android.media.MediaScannerConnection
 import android.provider.MediaStore
@@ -1353,6 +1365,155 @@ private const val ARC_UPDATE_VERSION_JSON_URL =
 private const val ARC_UPDATE_RELEASE_API_URL =
     "https://api.github.com/repos/Erawat4l/universal-downloader/releases/tags/latest"
 
+private fun connectFastestHostIp(host: String, port: Int, timeoutMs: Int = 2500): Socket {
+    val addrs = InetAddress.getAllByName(host)
+    if (addrs.isEmpty()) throw IOException("No DNS addresses for $host")
+    if (addrs.size == 1) {
+        return Socket().apply { connect(InetSocketAddress(addrs[0], port), timeoutMs) }
+    }
+    val pool = Executors.newFixedThreadPool(addrs.size.coerceAtMost(4))
+    val completion = ExecutorCompletionService<Socket>(pool)
+    val futures = addrs.map { addr ->
+        completion.submit(Callable {
+            val s = Socket()
+            try {
+                s.connect(InetSocketAddress(addr, port), timeoutMs)
+                s
+            } catch (e: IOException) {
+                runCatching { s.close() }
+                throw e
+            }
+        })
+    }
+    var lastErr: IOException? = null
+    try {
+        repeat(addrs.size) {
+            try {
+                val winner = completion.take().get()
+                if (winner != null && winner.isConnected) {
+                    futures.forEach { it.cancel(true) }
+                    return winner
+                }
+            } catch (e: Exception) {
+                val cause = e.cause
+                lastErr = if (cause is IOException) cause else IOException(e)
+            }
+        }
+    } finally {
+        pool.shutdownNow()
+    }
+    throw lastErr ?: IOException("Connect failed for $host")
+}
+
+private fun fetchHttpsTextWithIpRace(urlStr: String, acceptHeader: String = "*/*"): String {
+    var cur = urlStr
+    val sf = SSLSocketFactory.getDefault() as SSLSocketFactory
+    for (hop in 0 until 8) {
+        val uri = URI.create(cur)
+        val host = uri.host ?: throw IOException("Missing host in $cur")
+        val port = if (uri.port > 0) uri.port else 443
+        var path = uri.rawPath.takeUnless { it.isNullOrBlank() } ?: "/"
+        if (!uri.rawQuery.isNullOrBlank()) path += "?${uri.rawQuery}"
+
+        connectFastestHostIp(host, port, timeoutMs = 2500).use { tcp ->
+            (sf.createSocket(tcp, host, port, true) as SSLSocket).use { ssl ->
+                val params = ssl.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                ssl.sslParameters = params
+                ssl.soTimeout = 10_000
+                ssl.startHandshake()
+
+                val req = buildString {
+                    append("GET ").append(path).append(" HTTP/1.1\r\n")
+                    append("Host: ").append(host).append("\r\n")
+                    append("User-Agent: ARC-Android/").append(BuildConfig.VERSION_NAME).append("\r\n")
+                    append("Accept: ").append(acceptHeader).append("\r\n")
+                    append("Accept-Encoding: identity\r\n")
+                    append("Cache-Control: no-cache\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                val out = ssl.getOutputStream()
+                out.write(req.toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+
+                val inp = BufferedInputStream(ssl.getInputStream())
+                val hdrBuf = ByteArrayOutputStream()
+                var match = 0
+                while (true) {
+                    val b = inp.read()
+                    if (b == -1) break
+                    hdrBuf.write(b)
+                    match = when {
+                        match == 0 && b == '\r'.code -> 1
+                        match == 1 && b == '\n'.code -> 2
+                        match == 2 && b == '\r'.code -> 3
+                        match == 3 && b == '\n'.code -> 4
+                        b == '\r'.code -> 1
+                        else -> 0
+                    }
+                    if (match == 4) break
+                }
+                val headerLines = hdrBuf.toString("ISO-8859-1").split("\r\n")
+                val statusCode = headerLines.firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+                    ?: throw IOException("Malformed HTTP response from $host")
+                var location: String? = null
+                var isChunked = false
+                for (i in 1 until headerLines.size) {
+                    val line = headerLines[i]
+                    val col = line.indexOf(':')
+                    if (col <= 0) continue
+                    val key = line.substring(0, col).trim().lowercase()
+                    val value = line.substring(col + 1).trim()
+                    if (key == "location") location = value
+                    if (key == "transfer-encoding" && value.contains("chunked", ignoreCase = true)) isChunked = true
+                }
+                if (statusCode in listOf(301, 302, 303, 307, 308)) {
+                    val loc = location?.trim().orEmpty()
+                    if (loc.isBlank()) throw IOException("Redirect $statusCode missing Location header")
+                    cur = uri.resolve(loc).toString()
+                    return@use
+                }
+                if (statusCode != HttpURLConnection.HTTP_OK) {
+                    throw IOException("HTTP $statusCode from $host")
+                }
+                val bodyBuf = ByteArrayOutputStream()
+                if (isChunked) {
+                    while (true) {
+                        val lineBytes = ByteArrayOutputStream()
+                        var ch: Int
+                        while (inp.read().also { ch = it } != -1) {
+                            if (ch == '\n'.code) break
+                            if (ch != '\r'.code) lineBytes.write(ch)
+                        }
+                        if (lineBytes.size() == 0 && ch == -1) break
+                        val sizeToken = lineBytes.toString("ISO-8859-1").substringBefore(';').trim()
+                        if (sizeToken.isEmpty()) continue
+                        val chunkSize = sizeToken.toInt(16)
+                        if (chunkSize == 0) break
+                        val chunk = ByteArray(chunkSize)
+                        var off = 0
+                        while (off < chunkSize) {
+                            val n = inp.read(chunk, off, chunkSize - off)
+                            if (n < 0) break
+                            off += n
+                        }
+                        bodyBuf.write(chunk, 0, off)
+                    }
+                } else {
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n == -1) break
+                        bodyBuf.write(buf, 0, n)
+                    }
+                }
+                return bodyBuf.toString("UTF-8")
+            }
+        }
+    }
+    throw IOException("Too many redirects while fetching update")
+}
+
 private fun openHttpFollowingRedirects(
     urlStr: String,
     acceptHeader: String = "*/*",
@@ -1361,35 +1522,47 @@ private fun openHttpFollowingRedirects(
     var currentUrl = urlStr
     var hops = 0
     while (hops < 8) {
-        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            connectTimeout = 10_000
-            readTimeout = 25_000
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "ARC-Android/${BuildConfig.VERSION_NAME}")
-            setRequestProperty("Accept", acceptHeader)
-            setRequestProperty("Cache-Control", "no-cache")
-            if (!rangeHeader.isNullOrBlank()) {
-                setRequestProperty("Range", rangeHeader)
+        var attempt = 0
+        while (true) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 2_500
+                readTimeout = 25_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "ARC-Android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("Cache-Control", "no-cache")
+                if (!rangeHeader.isNullOrBlank()) {
+                    setRequestProperty("Range", rangeHeader)
+                }
             }
+            val code = try {
+                conn.responseCode
+            } catch (e: IOException) {
+                conn.disconnect()
+                if (attempt < 2) {
+                    attempt++
+                    continue
+                }
+                throw e
+            }
+            if (code in listOf(
+                    HttpURLConnection.HTTP_MOVED_PERM,
+                    HttpURLConnection.HTTP_MOVED_TEMP,
+                    HttpURLConnection.HTTP_SEE_OTHER,
+                    307,
+                    308,
+                )
+            ) {
+                val location = conn.getHeaderField("Location").orEmpty().trim()
+                conn.disconnect()
+                if (location.isBlank()) throw IllegalStateException("Redirect missing Location header")
+                currentUrl = URL(URL(currentUrl), location).toString()
+                hops++
+                break
+            }
+            return conn
         }
-        val code = conn.responseCode
-        if (code in listOf(
-                HttpURLConnection.HTTP_MOVED_PERM,
-                HttpURLConnection.HTTP_MOVED_TEMP,
-                HttpURLConnection.HTTP_SEE_OTHER,
-                307,
-                308,
-            )
-        ) {
-            val location = conn.getHeaderField("Location").orEmpty().trim()
-            conn.disconnect()
-            if (location.isBlank()) throw IllegalStateException("Redirect missing Location header")
-            currentUrl = URL(URL(currentUrl), location).toString()
-            hops++
-            continue
-        }
-        return conn
     }
     throw IllegalStateException("Too many redirects while fetching update")
 }
@@ -1441,68 +1614,59 @@ private fun isRemoteArcBuildNewer(info: ArcReleaseUpdateInfo): Boolean {
 }
 
 private fun fetchLatestArcRelease(): ArcReleaseUpdateInfo? {
-    // 1. Direct CDN-served release asset JSON (fast & unthrottled)
+    // 1. Direct CDN-served release asset JSON via fast IP-racing TLS client
     runCatching {
         val bustUrl = "$ARC_UPDATE_VERSION_JSON_URL?t=${System.currentTimeMillis()}"
-        val conn = openHttpFollowingRedirects(bustUrl, acceptHeader = "application/json")
-        try {
-            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val obj = JSONObject(body)
-                val info = ArcReleaseUpdateInfo(
-                    versionCode = obj.optInt("version_code", 0),
-                    buildNumber = obj.optInt("build_number", 0),
-                    versionName = obj.optString("version_name", "ARC"),
-                    commit = obj.optString("commit", ""),
-                    apkUrl = obj.optString("apk_url", ""),
-                    sizeBytes = obj.optLong("size_bytes", 0L),
-                )
-                return if (isRemoteArcBuildNewer(info)) info else null
-            }
-        } finally {
-            conn.disconnect()
-        }
+        val body = fetchHttpsTextWithIpRace(bustUrl, acceptHeader = "application/json")
+        val obj = JSONObject(body)
+        val info = ArcReleaseUpdateInfo(
+            versionCode = obj.optInt("version_code", 0),
+            buildNumber = obj.optInt("build_number", 0),
+            versionName = obj.optString("version_name", "ARC"),
+            commit = obj.optString("commit", ""),
+            apkUrl = obj.optString("apk_url", ""),
+            sizeBytes = obj.optLong("size_bytes", 0L),
+        )
+        return if (isRemoteArcBuildNewer(info)) info else null
+    }.onFailure { err ->
+        Log.w("ArcUpdate", "arc-version.json check failed: ${err.message}")
     }
 
     // 2. Fallback to GitHub Releases REST API (handles releases without arc-version.json)
     return runCatching {
-        val conn = openHttpFollowingRedirects(
+        val body = fetchHttpsTextWithIpRace(
             ARC_UPDATE_RELEASE_API_URL,
             acceptHeader = "application/vnd.github+json",
         )
-        try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val rel = JSONObject(body)
-            val assets = rel.optJSONArray("assets") ?: return@runCatching null
-            var apkUrl = ""
-            var sizeBytes = 0L
-            for (i in 0 until assets.length()) {
-                val a = assets.optJSONObject(i) ?: continue
-                val name = a.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = a.optString("browser_download_url", "")
-                    sizeBytes = a.optLong("size", 0L)
-                    if (name.equals("ARC.apk", ignoreCase = false)) break
-                }
+        val rel = JSONObject(body)
+        val assets = rel.optJSONArray("assets") ?: return@runCatching null
+        var apkUrl = ""
+        var sizeBytes = 0L
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                apkUrl = a.optString("browser_download_url", "")
+                sizeBytes = a.optLong("size", 0L)
+                if (name.equals("ARC.apk", ignoreCase = false)) break
             }
-            if (apkUrl.isBlank()) return@runCatching null
-            val notes = rel.optString("body", "")
-            val codeMatch = Regex("""versionCode\s+(\d+)""").find(notes)
-            val buildMatch = Regex("""Build:\s*#(\d+)""").find(notes)
-            val commitMatch = Regex("""Commit:\s*`?([0-9a-fA-F]{6,12})`?""").find(notes)
-            val info = ArcReleaseUpdateInfo(
-                versionCode = codeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: (BuildConfig.VERSION_CODE + 1),
-                buildNumber = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
-                versionName = rel.optString("name", "ARC"),
-                commit = commitMatch?.groupValues?.getOrNull(1).orEmpty(),
-                apkUrl = apkUrl,
-                sizeBytes = sizeBytes,
-            )
-            if (isRemoteArcBuildNewer(info)) info else null
-        } finally {
-            conn.disconnect()
         }
+        if (apkUrl.isBlank()) return@runCatching null
+        val notes = rel.optString("body", "")
+        val codeMatch = Regex("""versionCode\s+(\d+)""").find(notes)
+        val buildMatch = Regex("""Build:\s*#(\d+)""").find(notes)
+        val commitMatch = Regex("""Commit:\s*`?([0-9a-fA-F]{6,12})`?""").find(notes)
+        val info = ArcReleaseUpdateInfo(
+            versionCode = codeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: (BuildConfig.VERSION_CODE + 1),
+            buildNumber = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
+            versionName = rel.optString("name", "ARC"),
+            commit = commitMatch?.groupValues?.getOrNull(1).orEmpty(),
+            apkUrl = apkUrl,
+            sizeBytes = sizeBytes,
+        )
+        if (isRemoteArcBuildNewer(info)) info else null
+    }.onFailure { err ->
+        Log.w("ArcUpdate", "GitHub release API check failed: ${err.message}")
     }.getOrNull()
 }
 
@@ -1861,16 +2025,35 @@ private fun ArcApp(
         }
     }
 
+    var isCheckingAppUpdate by remember { mutableStateOf(false) }
+    var lastUpdateCheckElapsedMs by remember { mutableLongStateOf(0L) }
+
+    fun triggerAppUpdateCheck(force: Boolean = false) {
+        if (isCheckingAppUpdate || updateDialogDismissed) return
+        if (!force && availableAppUpdate != null) return
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastUpdateCheckElapsedMs > 0L && (nowMs - lastUpdateCheckElapsedMs) < 15_000L) return
+        isCheckingAppUpdate = true
+        lastUpdateCheckElapsedMs = nowMs
+        scope.launch {
+            try {
+                val latest = withContext(Dispatchers.IO) { fetchLatestArcRelease() }
+                if (latest != null && !updateDialogDismissed) {
+                    availableAppUpdate = latest
+                    updateTotalBytes = latest.sizeBytes
+                    startUpdateDownload(latest, autoInstallOnReady = false)
+                }
+            } finally {
+                isCheckingAppUpdate = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             runCatching { cleanupStaleUpdateApks(context) }
         }
-        val latest = withContext(Dispatchers.IO) { fetchLatestArcRelease() }
-        if (latest != null && !updateDialogDismissed) {
-            availableAppUpdate = latest
-            updateTotalBytes = latest.sizeBytes
-            startUpdateDownload(latest, autoInstallOnReady = false)
-        }
+        triggerAppUpdateCheck(force = true)
     }
 
     val installUnknownAppsLauncher = rememberLauncherForActivityResult(
@@ -1902,6 +2085,7 @@ private fun ArcApp(
                 needsInstallPermissionPrompt = false
                 availableAppUpdate?.let { triggerApkInstallOrPermission(it) }
             }
+            triggerAppUpdateCheck(force = false)
         }
         onDispose {
             MainActivity.onResumeCallback = null

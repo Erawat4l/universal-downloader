@@ -760,6 +760,15 @@ def t_offline_batch_episodes_wiring():
     assert 'label_txt = "Episodes"' in desktop_player or '_sec_label("Episodes")' in desktop_player
 
 
+@test("In-app auto-updater races CDN IPs and re-checks on resume")
+def t_android_updater_ip_race_and_resume():
+    main_kt = (REPO / "android-app" / "app" / "src" / "main" / "java" / "com" / "erawat" / "arc" / "MainActivity.kt").read_text(encoding="utf-8")
+    assert "connectFastestHostIp(" in main_kt
+    assert "fetchHttpsTextWithIpRace(" in main_kt
+    assert "triggerAppUpdateCheck(force = false)" in main_kt
+    assert "connectTimeout = 2_500" in main_kt
+
+
 # ============================================================== main
 def main() -> int:
     print("")
